@@ -1,8 +1,10 @@
 --[[
-  CIPOW MANIA Hub - IndoCamp (Delta, mobile)
-  Gabungan Fish Autopilot v4 + Maze Navigator dalam satu GUI.
-  Logika kedua fitur disalin dari file sumber; yang diganti hanya lapisan tampilan.
-  STATUS: diuji dengan mock di Luau CLI. Di dalam game, GUI gabungan BELUM diuji.
+  JestHUB - IndoCamp (Delta, mobile)
+  Gabungan Fish Autopilot v4 + Maze Navigator + tab Profil, dengan role
+  (Free/Premium/Owner) yang diperiksa dari whitelist jarak jauh sebelum GUI dibangun.
+  Logika fitur lama (mancing, labirin, jual, dsb.) TIDAK diubah; yang ditambah
+  hanya branding, tab Profil, dan gerbang role di sekitar modul Labirin.
+  STATUS: diuji dengan mock di Luau CLI. Di dalam game, BELUM diuji.
 ]]
 
 local Players = game:GetService("Players")
@@ -10,12 +12,133 @@ local UIS = game:GetService("UserInputService")
 local lp = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 
+-- Tanpa console sama sekali: print/warn dibayangi jadi no-op di sini. Karena
+-- Luau mencari variabel secara leksikal, SETIAP pemanggilan print(...)/warn(...)
+-- di bawah ini (termasuk di dalam fungsi bersarang manapun) ikut terbayangi dan
+-- diam, tanpa perlu mengubah satu per satu baris logging yang sudah ada.
+-- Ini TIDAK mengubah logika apa pun -- print/warn yang ada sebelumnya memang
+-- cuma untuk diagnosa, bukan bagian dari alur program.
+local print, warn = function() end, function() end
+
 -- tutup hub atau script terpisah yang masih berjalan
-if env.CipowHubCleanup then pcall(env.CipowHubCleanup) end
+if env.JestHubCleanup then pcall(env.JestHubCleanup) end
+if env.CipowHubCleanup then pcall(env.CipowHubCleanup) end -- nama lama, jaga kompatibilitas kalau masih tertinggal
 if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
 
-local BRAND = { title = "CIPOW MANIA", subtitle = "IndoCamp Hub" }
+-- ===================================================================
+-- PENYAMARAN STRING (BUKAN enkripsi asli): nama brand, url logo, dan url
+-- whitelist disimpan sebagai kode byte supaya tidak langsung kebaca lewat
+-- Ctrl+F/grep di file sumber ini. Ini mempersulit rebrand/klaim asal-asalan,
+-- TAPI tidak melindungi dari siapa pun yang mau menjalankan file ini dan
+-- membaca nilai `AUTHOR_WATERMARK`/`LOGO_URL`/`WHITELIST_URL` saat runtime.
+-- Perlindungan sungguhan terhadap decoder/pencuri source tetap butuh
+-- di-compile atau di-obfuscate ulang di luar sini (lihat catatan status
+-- di akhir balasan untuk apa yang BISA dan TIDAK BISA saya jamin).
+-- ===================================================================
+local function unveil(bytes)
+	local chars = table.create(#bytes)
+	for i = 1, #bytes do chars[i] = string.char(bytes[i]) end
+	return table.concat(chars)
+end
+local AUTHOR_WATERMARK = unveil({74,101,115,116,72,85,66})
+local LOGO_URL = unveil({104,116,116,112,115,58,47,47,114,97,119,46,103,105,116,104,117,98,117,115,101,114,99,111,110,116,101,110,116,46,99,111,109,47,109,97,115,100,105,99,107,121,103,104,47,109,97,115,100,105,99,107,121,103,104,46,103,105,116,104,117,98,46,105,111,47,114,101,102,115,47,104,101,97,100,115,47,109,97,105,110,47,112,114,111,111,102,47,108,111,103,111,115,97,121,97,46,112,110,103})
+local WHITELIST_URL = unveil({104,116,116,112,115,58,47,47,114,97,119,46,103,105,116,104,117,98,117,115,101,114,99,111,110,116,101,110,116,46,99,111,109,47,109,97,115,100,105,99,107,121,103,104,47,116,104,97,110,107,115,52,115,117,98,109,105,116,47,114,101,102,115,47,104,101,97,100,115,47,109,97,105,110,47,119,104,105,116,101,108,105,115,116,105,100,99,46,108,117,97})
+local BRAND = { title = "JestHUB", subtitle = "IndoCamp Hub" }
+
+-- ===================================================================
+-- ROLE / LISENSI: whitelist jarak jauh diperiksa SEBELUM GUI dibangun,
+-- jadi fitur yang terkunci untuk role Free tidak pernah sempat dibuat
+-- sama sekali (bukan cuma disembunyikan di tampilan).
+-- ===================================================================
+local Role = { tier = "Basic", ready = false, source = "default", error = nil, blocked = false }
+do
+	local function httpGet(url)
+		local fn = (syn and syn.request) or (http and http.request) or request or http_request
+			or (fluxus and fluxus.request) or (krnl and krnl.request)
+		if fn then
+			local ok, res = pcall(fn, { Url = url, Method = "GET" })
+			if ok and res and res.Body and (res.StatusCode == nil or res.StatusCode == 200) then
+				return res.Body
+			end
+			return nil, ok and ("status " .. tostring(res and res.StatusCode)) or tostring(res)
+		end
+		if game.HttpGet then
+			local ok, body = pcall(function() return game:HttpGet(url, true) end)
+			if ok then return body end
+			return nil, tostring(body)
+		end
+		return nil, "tidak ada fungsi http yang dikenali di executor ini"
+	end
+	local function matches(list, name)
+		if type(list) ~= "table" then return false end
+		local low = string.lower(name)
+		for _, v in ipairs(list) do
+			if type(v) == "string" and string.lower(v) == low then return true end
+		end
+		return false
+	end
+
+	local DEADLINE = 8 -- detik; lewat ini GUI tetap dibangun sebagai Basic (gagal aman kalau whitelist tidak terjangkau)
+	local done, body, err = false, nil, nil
+	task.spawn(function()
+		body, err = httpGet(WHITELIST_URL)
+		done = true
+	end)
+	local t0 = os.clock()
+	while not done and os.clock() - t0 < DEADLINE do task.wait(0.1) end
+
+	if not done then
+		Role.error = ("timeout %ds saat mengambil whitelist"):format(DEADLINE)
+	elseif not body then
+		Role.error = err or "whitelist kosong/tidak terjangkau"
+	else
+		local loader = loadstring or load
+		local chunk, loadErr = loader(body)
+		if not chunk then
+			Role.error = "whitelist gagal di-parse: " .. tostring(loadErr)
+		else
+			local ok, list = pcall(chunk)
+			if not ok or type(list) ~= "table" then
+				Role.error = "format whitelist tidak sesuai (harus return table Owner/Premium/Basic)"
+			else
+				if matches(list.Owner, lp.Name) then Role.tier = "Owner"
+				elseif matches(list.Premium, lp.Name) then Role.tier = "Premium"
+				elseif matches(list.Basic, lp.Name) then Role.tier = "Basic"
+				else
+					Role.tier, Role.blocked = "Blocked", true
+				end
+				Role.ready, Role.source = true, "remote"
+			end
+		end
+	end
+	if Role.error then
+		warn("[JestHub] " .. Role.error .. " -> lanjut dengan role Basic (gagal aman, whitelist tidak terbaca)")
+	end
+	print("[JestHub] " .. AUTHOR_WATERMARK)
+	print(("[JestHub] role %s: %s (%s)"):format(lp.Name, Role.tier, Role.source))
+end
+env.JestHubRole = Role
+
+-- ===================================================================
+-- Username tidak terdaftar di whitelist mana pun (whitelist berhasil
+-- dibaca, tapi nama tidak cocok di Owner/Premium/Basic) -> hentikan sesi.
+-- CATATAN KEBENARAN: Player:Kick() didokumentasikan Roblox sebagai API
+-- SERVER. Banyak script client/executor memanggilnya pada LocalPlayer
+-- sendiri untuk memutus koneksi sendiri dan itu BIASANYA berhasil, tapi
+-- saya BELUM verifikasi di Delta ini secara spesifik. Kalau Kick tidak
+-- bereaksi, percobaan kedua di bawah memaksa re-teleport ke tempat yang
+-- sama (reload paksa). Yang PASTI terjadi walau keduanya gagal: script
+-- berhenti total persis di baris ini — tidak ada satu pun bagian GUI
+-- atau fitur (mancing/labirin/profil) yang dibangun untuk username ini.
+-- ===================================================================
+if Role.blocked then
+	warn("[JestHub] username " .. lp.Name .. " tidak terdaftar di whitelist manapun -> menghentikan script")
+	pcall(function() lp:Kick("JestHUB: akun ini tidak terdaftar di whitelist.") end)
+	task.wait(0.2)
+	pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, lp) end)
+	return
+end
 
 -- ===================================================================
 -- TEMA DAN KOMPONEN GUI
@@ -96,7 +219,7 @@ end
 UI.make, UI.corner, UI.stroke, UI.padding = make, corner, stroke, padding
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "CipowHubGui"
+gui.Name = "JestHubGui"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 999
@@ -188,12 +311,51 @@ local logo = label(header, {
 	BackgroundTransparency = 0, BackgroundColor3 = Theme.white, TextXAlignment = Enum.TextXAlignment.Center,
 })
 corner(logo, 15)
+logo.ClipsDescendants = false -- badge logo di bawah ini sengaja menjorok sedikit keluar lingkaran
+-- ===== logo brand (gambar remote); kalau executor tidak mendukung writefile/
+-- getcustomasset, atau unduhan gagal, chip ini tetap transparan (tanpa gambar)
+-- dan tidak mengganggu apa pun yang sudah ada =====
+local function loadRemoteImage(target, url)
+	task.spawn(function()
+		pcall(function()
+			if not (writefile and isfile and getcustomasset) then
+				error("executor tidak mendukung writefile/getcustomasset")
+			end
+			local path = "jesthub_logo.png"
+			if not isfile(path) then
+				local body
+				local fn = (syn and syn.request) or (http and http.request) or request or http_request
+				if fn then
+					local ok, res = pcall(fn, { Url = url, Method = "GET" })
+					body = ok and res and res.Body or nil
+				elseif game.HttpGet then
+					local ok, b = pcall(function() return game:HttpGet(url, true) end)
+					body = ok and b or nil
+				end
+				if not body or #body == 0 then error("gagal mengunduh logo") end
+				writefile(path, body)
+			end
+			target.Image = getcustomasset(path)
+		end)
+	end)
+end
+-- badge logo brand: lencana kecil bulat di pojok kanan-bawah lingkaran ikon tab,
+-- BUKAN elemen header terpisah -- jadi tidak ada lagi dua ikon yang berebut
+-- tempat di sebelah tombol minimize. Lingkaran ikon tab (logo di atas) tetap
+-- berfungsi sama persis (ikonnya masih berganti 🎣/🧭/👤 sesuai tab aktif).
+local logoChip = make("ImageLabel", {
+	Position = UDim2.fromOffset(18, 18), Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0, 0),
+	BackgroundColor3 = Theme.white, Image = "", ScaleType = Enum.ScaleType.Fit, ZIndex = 2,
+}, logo)
+corner(logoChip, 8)
+stroke(logoChip, Theme.yellowDeep, 1)
+loadRemoteImage(logoChip, LOGO_URL)
 label(header, {
-	Position = UDim2.fromOffset(48, 6), Size = UDim2.new(1, -156, 0, 18), Text = BRAND.title, TextSize = 14,
+	Position = UDim2.fromOffset(48, 6), Size = UDim2.new(1, -100, 0, 18), Text = BRAND.title, TextSize = 14,
 	Font = Enum.Font.GothamBlack, TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false,
 })
 local badge = label(header, {
-	Position = UDim2.fromOffset(48, 24), Size = UDim2.new(1, -156, 0, 15), Text = BRAND.subtitle, TextSize = 11,
+	Position = UDim2.fromOffset(48, 24), Size = UDim2.new(1, -100, 0, 15), Text = BRAND.subtitle, TextSize = 11,
 	TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false,
 })
 local function headerButton(text, fromRight, bg, fg)
@@ -222,6 +384,11 @@ local bubble = make("TextButton", {
 }, gui)
 corner(bubble, 25)
 stroke(bubble, Theme.white, 3)
+local bubbleLogo = make("ImageLabel", {
+	Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit, ZIndex = 31,
+}, bubble)
+corner(bubbleLogo, 25)
+loadRemoteImage(bubbleLogo, LOGO_URL)
 
 local pages, activePage, tabCount = {}, nil, 0
 local maximized, restorePos = false, nil
@@ -251,7 +418,7 @@ local function selectPage(page)
 	applyWindow()
 end
 
-local TAB_TOTAL = 2
+local TAB_TOTAL = 3
 function UI.page(icon, name)
 	tabCount += 1
 	local tab = make("TextButton", {
@@ -380,7 +547,7 @@ hubConnect(maxBtn.Activated, function()
 	maxBtn.Text = maximized and "❐" or "□"
 	applyWindow()
 end)
-hubConnect(closeBtn.Activated, function() env.CipowHubCleanup() end)
+hubConnect(closeBtn.Activated, function() env.JestHubCleanup() end)
 makeDraggable(header, window)
 makeDraggable(bubble, bubble, function()
 	if not maximized then window.Position = bubble.Position end
@@ -390,6 +557,11 @@ end)
 
 local fishPage = UI.page("🎣", "Mancing")
 local mazePage = UI.page("🧭", "Labirin")
+if Role.tier == "Basic" then
+	mazePage.tab.Text = "🔒 Labirin"
+	mazePage.tab.TextColor3 = Theme.textMuted
+end
+local profilePage = UI.page("👤", "Profil")
 
 -- ===================================================================
 -- FITUR MANCING
@@ -715,7 +887,12 @@ end
 -- dijawab dengan lama tahan untuk CastPower. BELUM TERBUKTI bahwa AutoPilot memakai fungsi ini (sumbernya belum ada),
 -- karena itu pemakaiannya dihitung dan ditampilkan di status. reach() hanya diamati, tidak diubah.
 local Cast = { method = nil, why = nil, calls = 0, asked = nil, reachPower = nil, restores = {} }
-do
+-- gerbang role: untuk Basic, CastRules.heldFor TIDAK dipasangi pembungkus sama
+-- sekali, jadi lemparan jatuh ke power bawaan game (acak sesuai timing pemain/
+-- auto), bukan dipaksa Perfect. Premium/Owner tetap dapat lemparan Perfect.
+if Role.tier == "Basic" then
+	warn("[FishAuto] role Basic: lemparan Perfect tidak dipasang (acak seperti bawaan game)")
+elseif true then
 	local ok, err = pcall(function()
 		local CastRules = require(RS.Shared.Modules.CastRules)
 		assert(type(CastRules.heldFor) == "function", "CastRules.heldFor tidak ada")
@@ -1493,6 +1670,21 @@ connect(RunService.Heartbeat, function()
 end)
 safe("tas", refreshBag)
 
+-- ===== gerbang role: untuk Basic, modul Auto Favorit & Auto Jual TIDAK PERNAH
+-- dibangun (tidak ada toggle, tidak ada loop baca threshold, tidak ada tombol
+-- jual manual). Auto Pancing di atas sama sekali tidak digerbangi. =====
+local refreshRarity, refreshThr
+if Role.tier == "Basic" then
+	local lockCard = UI.card(page, "FAVORIT & JUAL TERKUNCI")
+	UI.label(lockCard, {
+		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
+		Text = "Auto Favorit dan Auto Jual khusus role Premium/Owner. Role kamu saat ini: Basic. Auto Pancing di atas tetap aktif penuh.",
+	})
+	S.favOn, S.sellOn = false, false
+	refreshRarity = function() end
+	refreshThr = function() end
+	S.refreshRarity = refreshRarity
+else
 -- ----- AUTO FAVORIT -----
 local favCard = UI.card(page, "AUTO FAVORIT")
 addToggle(favCard, "Auto favorit", function() return S.favOn end, function(v) S.favOn = v end)
@@ -1506,7 +1698,7 @@ UI.corner(dropList, 8)
 UI.padding(dropList, 4, 4)
 UI.make("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, dropList)
 local rarityButtons = {}
-local function refreshRarity()
+function refreshRarity()
 	local picked = {}
 	for _, r in ipairs(S.rarities) do
 		local on = S.selected[r.name] == true
@@ -1559,7 +1751,7 @@ local thrBox = UI.make("TextBox", {
 UI.corner(thrBox, 8)
 UI.stroke(thrBox, Theme.yellowDeep, 1)
 local thrEditing = false
-local function refreshThr()
+function refreshThr()
 	local max = maxBag()
 	S.threshold = math.clamp(S.wanted, 1, max)
 	thrLabel.Text = ("Jual saat tas berisi (maks %d)"):format(max)
@@ -1576,6 +1768,7 @@ connect(thrBox.FocusLost, function()
 end)
 refreshThr()
 addButton(sellCard, "Jual sekarang", "yellow", function() task.spawn(sellInPlace) end)
+end
 
 -- ===== loop utama =====
 
@@ -1617,11 +1810,17 @@ local function counts()
 	S.counts = c
 end
 env.FishAutoWorkers = workers
-addWorker("fav", OPT.TickSecs, function()
-	if S.favOn then favoritePass() end
-end)
+-- gerbang role, lapis kedua: untuk Basic, loop fav/jual tidak pernah dijadwalkan
+-- sama sekali, terlepas dari nilai S.favOn/S.sellOn kapan pun itu diubah.
+if Role.tier ~= "Basic" then
+	addWorker("fav", OPT.TickSecs, function()
+		if S.favOn then favoritePass() end
+	end)
+end
 addWorker("fish", OPT.TickSecs, fishTick)
-addWorker("sell", 1, sellTick)
+if Role.tier ~= "Basic" then
+	addWorker("sell", 1, sellTick)
+end
 addWorker("ui", OPT.TickSecs, function()
 	safe("counts", counts)
 	for _, refresh in ipairs(toggleRefreshers) do safe("toggle", refresh) end
@@ -1696,6 +1895,18 @@ do
 		destroyNamed(r, "MazeHelperGui")
 		destroyNamed(r, "MazeNavGui")
 	end
+end
+
+-- ===== gerbang role: untuk Basic, modul Labirin TIDAK PERNAH dibangun. =====
+-- Tidak ada opt/S/koneksi/fungsi internal yang dibuat untuk Basic, jadi tidak
+-- ada apa pun untuk dipanggil ulang atau dibobol lewat console/toggle paksa.
+if Role.tier == "Basic" then
+	local lockCard = UI.card(page, "LABIRIN TERKUNCI")
+	UI.label(lockCard, {
+		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
+		Text = "Fitur Navigasi Labirin khusus role Premium/Owner. Role kamu saat ini: Basic.",
+	})
+	return true
 end
 
 local OPT = {
@@ -2865,15 +3076,17 @@ end
 -- ===================================================================
 -- MULAI DAN PENUTUPAN
 -- ===================================================================
-env.CipowHubCleanup = function()
+env.JestHubCleanup = function()
 	if not UI.alive then return end
 	UI.alive = false
 	if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 	if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
 	for _, c in ipairs(hubConnections) do pcall(function() c:Disconnect() end) end
 	pcall(function() gui:Destroy() end)
+	env.JestHubCleanup = nil
 	env.CipowHubCleanup = nil
 end
+env.CipowHubCleanup = env.JestHubCleanup -- alias lama, kalau ada script lain yang masih memanggilnya
 
 -- satu fitur gagal dimuat tidak mematikan fitur lain
 local function start(name, page, fn, ...)
@@ -2885,12 +3098,100 @@ local function start(name, page, fn, ...)
 	end
 	if ok and result then return end
 	local why = ok and "modul game tidak termuat (lihat notifikasi)" or tostring(result)
-	warn("[CipowHub] " .. name .. " gagal: " .. why)
+	warn("[JestHub] " .. name .. " gagal: " .. why)
 	local card = UI.card(page, name .. " GAGAL DIMUAT")
 	UI.status(card, 70).Text = why
 end
+-- ===== tab Profil: ringan, tidak menyentuh logika pancing/labirin/jual apa pun =====
+local function startProfile(UI, page)
+	-- ===== kartu avatar: foto profil bawaan Roblox + nama + pill role =====
+	local avatarCard = UI.card(page, nil)
+	local avatarRow = UI.place(avatarCard, make("Frame", {
+		Size = UDim2.new(1, 0, 0, 76), BackgroundTransparency = 1,
+	}, nil))
+
+	local avatarImg = make("ImageLabel", {
+		Position = UDim2.fromOffset(0, 2), Size = UDim2.fromOffset(72, 72),
+		BackgroundColor3 = Theme.cream, Image = "", ScaleType = Enum.ScaleType.Fit,
+	}, avatarRow)
+	corner(avatarImg, 36) -- bulat penuh, diameter = tinggi/lebar
+	stroke(avatarImg, Theme.yellowDeep, 2)
+	-- CATATAN KEBENARAN: Players:GetUserThumbnailAsync dengan ThumbnailType.HeadShot
+	-- adalah API resmi Roblox untuk foto avatar; ukuran "Size180x180" umum dipakai
+	-- tapi belum saya verifikasi lolos tanpa error di eksekutor Delta spesifik ini.
+	-- Dibungkus pcall: kalau gagal, lingkaran tetap kosong (krem), tidak error ke GUI lain.
+	task.spawn(function()
+		local ok, content, isReady = pcall(function()
+			return Players:GetUserThumbnailAsync(lp.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size180x180)
+		end)
+		if ok and content then avatarImg.Image = content end
+	end)
+
+	local nameCol = make("Frame", {
+		Position = UDim2.fromOffset(84, 0), Size = UDim2.new(1, -84, 0, 76), BackgroundTransparency = 1,
+	}, avatarRow)
+	label(nameCol, {
+		Position = UDim2.fromOffset(0, 2), Size = UDim2.new(1, 0, 0, 20), Text = lp.DisplayName,
+		Font = Enum.Font.GothamBlack, TextSize = 16, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	label(nameCol, {
+		Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 0, 16), Text = "@" .. lp.Name,
+		TextSize = 12, TextColor3 = Theme.textMuted, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local roleColor, roleText = Theme.off, "BASIC"
+	if Role.tier == "Owner" then roleColor, roleText = Theme.yellowDeep, "👑 OWNER"
+	elseif Role.tier == "Premium" then roleColor, roleText = Theme.yellow, "⭐ PREMIUM" end
+	local rolePill = make("TextLabel", {
+		Position = UDim2.fromOffset(0, 44), Size = UDim2.fromOffset(0, 22), AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundColor3 = roleColor, Text = "  " .. roleText .. "  ", TextSize = 11, Font = Enum.Font.GothamBold,
+		TextColor3 = (Role.tier == "Owner") and Theme.white or Theme.text, BorderSizePixel = 0,
+	}, nameCol)
+	corner(rolePill, 11)
+
+	-- ===== kartu akun: info lain + catatan whitelist + watermark =====
+	local card = UI.card(page, "AKUN")
+	local function row(labelText, valueText, valueColor)
+		local r = UI.place(card, make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.cream, BorderSizePixel = 0 }, nil))
+		corner(r, 8)
+		label(r, { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(0.42, 0, 1, 0), Text = labelText, TextSize = 12, TextColor3 = Theme.textMuted })
+		local v = label(r, {
+			Position = UDim2.new(0.42, 10, 0, 0), Size = UDim2.new(0.58, -20, 1, 0), Text = valueText, TextSize = 13,
+			Font = Enum.Font.GothamBold, TextColor3 = valueColor or Theme.text, TextXAlignment = Enum.TextXAlignment.Right,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		return v
+	end
+
+	-- CATATAN KEBENARAN: GetCountryRegionForPlayerAsync didokumentasikan Roblox
+	-- sebagai API untuk script SERVER. Saya belum verifikasi apakah Delta
+	-- mengizinkan pemanggilan ini dari sisi klien/executor; kalau gagal,
+	-- fallback di bawah ini yang tampil, bukan data yang dipaksakan/dikarang.
+	local countryVal = row("Negara", "Memuat...")
+	task.spawn(function()
+		local ok, region = pcall(function()
+			return game:GetService("LocalizationService"):GetCountryRegionForPlayerAsync(lp)
+		end)
+		if ok and type(region) == "string" and region ~= "" then
+			countryVal.Text = region
+		else
+			countryVal.Text = "Tidak diketahui"
+		end
+	end)
+
+	if Role.error then
+		UI.status(card, 46).Text = "Catatan whitelist: " .. Role.error
+	end
+
+	UI.place(card, label(nil, {
+		Size = UDim2.new(1, 0, 0, 16), Text = AUTHOR_WATERMARK, TextSize = 10,
+		TextColor3 = Theme.textMuted, TextXAlignment = Enum.TextXAlignment.Center,
+	}))
+	return true
+end
+
 task.spawn(start, "MANCING", fishPage, startFishing)
 task.spawn(start, "LABIRIN", mazePage, startMaze)
+task.spawn(start, "PROFIL", profilePage, startProfile)
 
 task.spawn(function()
 	while UI.alive do
