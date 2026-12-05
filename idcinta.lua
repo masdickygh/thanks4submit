@@ -134,7 +134,7 @@ env.JestHubRole = Role
 -- ===================================================================
 if Role.blocked then
 	warn("[JestHub] username " .. lp.Name .. " tidak terdaftar di whitelist manapun -> menghentikan script")
-	pcall(function() lp:Kick("JestHUB: akun ini tidak terdaftar di whitelist.") end)
+	pcall(function() lp:Kick("JestHUB: Mau ngapain? 😹") end)
 	task.wait(0.2)
 	pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, lp) end)
 	return
