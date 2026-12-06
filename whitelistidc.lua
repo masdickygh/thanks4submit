@@ -18,11 +18,11 @@
 return {
 	Owner = {
 		"cipowu",
-		"",
+		"wtfjester",
 		"",
 	},
 	Premium = {
-		"wtfjester",
+		"",
 		"",
 		"",
 	},
