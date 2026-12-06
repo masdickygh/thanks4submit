@@ -645,26 +645,6 @@ local OPT = {
 	UnsitTimeout = 2,         -- tunggu lepas dari kursi
 	ResitTimeout = 6,         -- batas mencoba duduk kembali (kursi punya jeda sebelum bisa diduduki lagi)
 	CastPower = 1,            -- target power lemparan saat auto (CastRules: zona Perfect mulai 0.9)
-
-	-- ===== MODE PANCING CEPAT =====
-	-- Nilai di bawah ini HANYA mempercepat jeda milik script sendiri (polling
-	-- loop, delay pemulihan, batas aman tap-rate yang memang di bawah
-	-- FightRules.TAP_MAX=12). TIDAK ADA yang mengubah AutoFishRules.FIRST/
-	-- RECAST (jeda ikan menggigit) karena itu modul game yang dibaca lewat
-	-- requireNamed(), bukan milik script ini -- saya tidak punya sumbernya
-	-- dan tidak terbukti bisa dipercepat dari client. Reaksi panah
-	-- (ReactMin/ReactMax) dan StrikeMargin SENGAJA tidak disentuh di sini
-	-- karena komentar aslinya bilang nilai itu "dibatasi agar tetap Perfect";
-	-- mempercepatnya berisiko bikin minigame tidak lagi Perfect, jadi itu
-	-- cuma dibuka lewat toggle "agresif" terpisah, bukan default.
-	FastTickSecs = 0.12,      -- vs TickSecs 0.5: loop fish/fav/ui bereaksi jauh lebih sering
-	FastEquipEvery = 0.5,     -- vs EquipEvery 3
-	FastNudgePad = 1.5,       -- vs +4 padding di nudgeAfter()
-	FastNudgeFloor = 4,       -- vs lantai 8 detik di nudgeAfter()
-	FastRecoverWait = 0.08,   -- vs task.wait(0.25) saat auto dimatikan lalu dinyalakan ulang
-	FastTapRateMin = 10, FastTapRateMax = 11.5, FastTapRateBehind = 11.8, -- tetap di bawah TAP_MAX=12
-	-- opsional, OFF by default, BELUM diverifikasi aman untuk Perfect:
-	AggroReactMin = 0.05, AggroReactMax = 0.09,
 }
 
 local S = {
@@ -675,7 +655,6 @@ local S = {
 	perfectOn = true, fightActive = false, autoWasOn = false, fightStart = 0, lastFight = nil,
 	allowTeleport = true, sellBusy = false, farUntil = 0, inPlaceOk = false,
 	sellerSeen = nil, stuckOn = true, nudges = 0, idleSince = os.clock(),
-	fastMode = false, aggroReact = false,
 	tripBusy = false, lastTrip = -1e9, cooldownUntil = 0, lastSale = nil,
 	msg = "siap", rarities = {}, errCount = 0,
 }
@@ -1064,15 +1043,8 @@ end)
 
 -- ===== auto pancing =====
 local function nudgeAfter()
-	-- CATATAN KEBENARAN: first/recast berasal dari AutoFishRules milik game
-	-- (requireNamed di bawah), bukan nilai yang di-generate script ini. Mode
-	-- cepat hanya memotong padding ekstra di atasnya, TIDAK mempercepat
-	-- jeda gigitan ikan itu sendiri karena itu di luar kendali client.
 	local first = AutoFishRules and AutoFishRules.FIRST or 0.6
 	local recast = AutoFishRules and AutoFishRules.RECAST or 2.5
-	if S.fastMode then
-		return math.max(OPT.FastNudgeFloor, first + recast + OPT.FastNudgePad)
-	end
 	return math.max(8, first + recast + 4)
 end
 local function resetFishing(why)
@@ -1107,18 +1079,16 @@ local function fishTick()
 		S.lastActivity, S.idleSince = now, now
 	end
 	-- pegang pancing
-	local equipEvery = S.fastMode and OPT.FastEquipEvery or OPT.EquipEvery
-	if S.equipOn and stage == "idle" and HotbarStore and not holdingRod() and now - S.lastEquip >= equipEvery then
+	if S.equipOn and stage == "idle" and HotbarStore and not holdingRod() and now - S.lastEquip >= OPT.EquipEvery then
 		S.lastEquip = now
 		equipRod()
 	end
-	local recoverWait = S.fastMode and OPT.FastRecoverWait or 0.25
 	-- AutoPilot hanya bereaksi pada perubahan atom; bila idle terlalu lama padahal syarat terpenuhi, picu ulang
 	if stage == "idle" and not playing and castBlocker() == nil and now - S.idleSince > nudgeAfter() then
 		S.nudges += 1
 		S.idleSince = now
 		autoOn(false)
-		task.wait(recoverWait)
+		task.wait(0.25)
 		if S.alive and S.fishOn then autoOn(true) end
 		return
 	end
@@ -1127,7 +1097,7 @@ local function fishTick()
 		S.lastActivity = now
 		resetFishing("macet di stage " .. tostring(stage))
 		autoOn(false)
-		task.wait(recoverWait)
+		task.wait(0.25)
 		if S.alive and S.fishOn then autoOn(true) end
 	end
 end
@@ -1176,15 +1146,9 @@ local function newPlan(st)
 	local lo = math.min(from + OPT.StrikeMargin, 0.97)
 	plan.strikeEl = rnd(lo, 0.99)                    -- sweep(el) = el untuk el <= 1 (naik)
 	local window = st.fight.window or 0.55
-	-- "agresif" (opsional, default OFF): menyempitkan jendela reaksi lebih jauh.
-	-- CATATAN KEBENARAN: belum saya verifikasi di game bahwa ini tetap Perfect --
-	-- komentar asli nilai ReactMin/ReactMax bilang keduanya "dibatasi agar tetap
-	-- Perfect", jadi ini murni opsi uji-coba, bukan default mode cepat.
-	local reactMax = (S.aggroReact and OPT.AggroReactMax) or OPT.ReactMax
-	local reactMin = (S.aggroReact and OPT.AggroReactMin) or OPT.ReactMin
-	local hi = math.min(reactMax, window * FightRules.PERFECT_PART - 0.06)
+	local hi = math.min(OPT.ReactMax, window * FightRules.PERFECT_PART - 0.06)
 	plan.rMax = math.max(hi, 0.04)
-	plan.rMin = math.min(reactMin, plan.rMax - 0.01)
+	plan.rMin = math.min(OPT.ReactMin, plan.rMax - 0.01)
 	return plan
 end
 local function perfectFrame()
@@ -1212,13 +1176,7 @@ local function perfectFrame()
 		if now >= P.nextTap then
 			Store.tap()
 			local behind = FightBot and FightBot.behind and FightBot.behind(st, now)
-			-- mode cepat: tap-rate didorong lebih dekat ke FightRules.TAP_MAX=12 (nilai
-			-- itu sudah terkonfirmasi dari server, jadi ini bukan tebakan), tapi tetap
-			-- disisakan margin supaya tidak pernah menyentuh batas penolakan server.
-			local tMin = S.fastMode and OPT.FastTapRateMin or OPT.TapRateMin
-			local tMax = S.fastMode and OPT.FastTapRateMax or OPT.TapRateMax
-			local tBehind = S.fastMode and OPT.FastTapRateBehind or OPT.TapRateBehind
-			local rate = behind and tBehind or rnd(tMin, tMax)
+			local rate = behind and OPT.TapRateBehind or rnd(OPT.TapRateMin, OPT.TapRateMax)
 			P.nextTap = now + 1 / rate
 		end
 	end
@@ -1594,26 +1552,8 @@ local function addButton(card, text, kind, fn)
 	return UI.button(card, text, kind, function() safe(text, fn) end)
 end
 
--- forward-declare: badan fungsinya baru didefinisikan setelah worker fish/fav/ui
--- dibuat (dekat akhir startFishing), tapi toggle di bawah ini sudah perlu
--- memanggilnya lebih awal.
-local applyTickSpeed = function() end
-
 local mainCard = UI.card(page, "AUTO PANCING")
 addToggle(mainCard, "Auto pancing", function() return S.fishOn end, setFish)
-addToggle(mainCard, "⚡ Mode pancing cepat", function() return S.fastMode end, function(v)
-	S.fastMode = v
-	applyTickSpeed()
-end)
-UI.label(mainCard, {
-	Size = UDim2.new(1, 0, 0, 28), TextWrapped = true, TextSize = 10, TextColor3 = Theme.textMuted,
-	Text = "Mempercepat loop pancing & tap minigame (tetap di bawah batas server). Tidak mempercepat jeda ikan menggigit -- itu milik game.",
-})
-addToggle(mainCard, "🧪 Reaksi panah agresif", function() return S.aggroReact end, function(v) S.aggroReact = v end)
-UI.label(mainCard, {
-	Size = UDim2.new(1, 0, 0, 28), TextWrapped = true, TextSize = 10, TextColor3 = Theme.danger,
-	Text = "Belum saya verifikasi di game apakah ini tetap Perfect. Coba sendiri dulu, matikan kalau minigame mulai meleset.",
-})
 
 -- ----- ISI TAS (hanya tampilan; logika jual tidak membaca bagian ini) -----
 local INV_REFRESH = 0.15 -- detik
@@ -1892,16 +1832,6 @@ addWorker("ui", OPT.TickSecs, function()
 	end
 	UI.setBadge(S.fishOn and "● Auto pancing ON" or nil)
 end)
--- mode cepat: mengubah interval worker fish/fav/ui yang SUDAH berjalan (loop
--- worker membaca w.interval ulang setiap putaran, jadi aman diubah live tanpa
--- restart apa pun).
-applyTickSpeed = function()
-	local secs = S.fastMode and OPT.FastTickSecs or OPT.TickSecs
-	for _, name in ipairs({ "fish", "fav", "ui" }) do
-		local w = workers[name]
-		if w then w.interval = secs end
-	end
-end
 addWorker("supervisor", 2, function()
 	for name, w in pairs(workers) do
 		if name ~= "supervisor" and S.alive then
