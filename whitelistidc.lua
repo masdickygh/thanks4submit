@@ -23,7 +23,7 @@ return {
 	},
 	Premium = {
 		"jesterlikeyou",
-		"",
+		"qwerlorem6969",
 		"",
 	},
 	Basic = {
