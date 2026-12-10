@@ -4098,7 +4098,7 @@ local STYLE = {
 }
 
 local card = UI.card(page, "TAG JESTHUB")
-local statusBox = UI.status(card, 118)
+local statusBox = UI.status(card, 132)
 local function setStatus(text)
 	if statusBox.Text ~= text then statusBox.Text = text end
 end
@@ -4126,8 +4126,11 @@ local folder = Instance.new("Folder")
 folder.Name = "JestTagAnchors"
 folder.Parent = Workspace
 
-local function finite(n)
+local function finite(n) -- koordinat
 	return type(n) == "number" and n == n and math.abs(n) < 1e6
+end
+local function validTime(n) -- detik epoch Unix (sekitar 1,8 miliar), jadi batasnya beda dari koordinat
+	return type(n) == "number" and n > 0 and n < 1e11
 end
 local function rootOf(player)
 	local ch = player.Character
@@ -4258,6 +4261,7 @@ local function report()
 	sendError = err
 end
 
+local drawError = nil
 local newest = 0 -- nomor permintaan baca terakhir yang hasilnya dipakai
 local function sync(number)
 	local body, err = call("GET", room .. ".json")
@@ -4277,7 +4281,7 @@ local function sync(number)
 				local player = userId and Players:GetPlayerByUserId(userId)
 				if not player then
 					notes[#notes + 1] = tostring(key) .. ": tidak ada di server ini"
-				elseif not (type(v) == "table" and finite(v.t) and finite(v.x) and finite(v.y) and finite(v.z)) then
+				elseif not (type(v) == "table" and validTime(v.t) and finite(v.x) and finite(v.y) and finite(v.z)) then
 					notes[#notes + 1] = player.Name .. ": data rusak"
 				elseif math.abs(now - v.t) > EXPIRE_SECS then
 					notes[#notes + 1] = ("%s: laporan basi %d dtk"):format(player.Name, math.floor(now - v.t))
@@ -4295,7 +4299,11 @@ local function sync(number)
 	end
 	present = found
 	if unknown then task.spawn(Role.refresh) end -- pelanggan yang baru ditambahkan ke whitelist
+	local shown = 0
+	for _ in pairs(tags) do shown += 1 end
+	if drawError then table.insert(notes, 1, "Gagal menggambar logo: " .. drawError) end
 	local lines = {
+		("Logo tampil: %d"):format(shown),
 		("Pengguna JestHUB lain: %d (ketuk logo untuk teleport)"):format(count),
 		("Server ...%s | data di database: %d | ID saya: %d"):format(string.sub(game.JobId, -6), entries, lp.UserId),
 	}
@@ -4337,7 +4345,8 @@ lp.CharacterAdded:Connect(function(ch)
 end)
 task.spawn(function()
 	while alive do
-		pcall(draw)
+		local ok, why = pcall(draw)
+		drawError = if ok then nil else tostring(why)
 		task.wait(0.2)
 	end
 end)
