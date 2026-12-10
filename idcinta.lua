@@ -4096,7 +4096,7 @@ local STYLE = {
 }
 
 local card = UI.card(page, "TAG JESTHUB")
-local statusBox = UI.status(card, 46)
+local statusBox = UI.status(card, 118)
 local function setStatus(text)
 	if statusBox.Text ~= text then statusBox.Text = text end
 end
@@ -4261,20 +4261,39 @@ local function sync()
 	if not ok then return "Balasan database tidak bisa dibaca" end
 	now = Workspace:GetServerTimeNow()
 	local found, count, unknown = {}, 0, false
+	local entries, notes = 0, {}
 	if type(data) == "table" then
 		for key, v in pairs(data) do
+			entries += 1
 			local userId = tonumber(key)
-			local player = userId and userId ~= lp.UserId and Players:GetPlayerByUserId(userId)
-			if player and type(v) == "table" and finite(v.t) and finite(v.x) and finite(v.y) and finite(v.z)
-				and math.abs(now - v.t) <= EXPIRE_SECS then
-				found[userId] = { pos = Vector3.new(v.x, v.y, v.z) }
-				if Role.tierOf(player.Name) then count += 1 else unknown = true end
+			if userId ~= lp.UserId then
+				local player = userId and Players:GetPlayerByUserId(userId)
+				if not player then
+					notes[#notes + 1] = tostring(key) .. ": tidak ada di server ini"
+				elseif not (type(v) == "table" and finite(v.t) and finite(v.x) and finite(v.y) and finite(v.z)) then
+					notes[#notes + 1] = player.Name .. ": data rusak"
+				elseif math.abs(now - v.t) > EXPIRE_SECS then
+					notes[#notes + 1] = ("%s: laporan basi %d dtk"):format(player.Name, math.floor(now - v.t))
+				else
+					found[userId] = { pos = Vector3.new(v.x, v.y, v.z) }
+					if Role.tierOf(player.Name) then
+						count += 1
+					else
+						unknown = true
+						notes[#notes + 1] = player.Name .. ": tidak ada di whitelist"
+					end
+				end
 			end
 		end
 	end
 	present = found
 	if unknown then Role.refresh() end -- pelanggan yang baru ditambahkan ke whitelist
-	return ("Aktif. Pengguna JestHUB lain di server ini: %d. Ketuk logonya untuk teleport."):format(count)
+	local lines = {
+		("Pengguna JestHUB lain: %d (ketuk logo untuk teleport)"):format(count),
+		("Server ...%s | data di database: %d | ID saya: %d"):format(string.sub(game.JobId, -6), entries, lp.UserId),
+	}
+	for i = 1, math.min(#notes, 3) do lines[#lines + 1] = notes[i] end
+	return table.concat(lines, "\n")
 end
 
 task.spawn(function()
