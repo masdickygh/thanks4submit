@@ -129,9 +129,9 @@ do
 		if matches(list.Basic, name) then return "Basic" end
 		return nil
 	end
-	local refreshedAt = os.clock()
+	local refreshedAt = -1e9
 	function Role.refresh()
-		if os.clock() - refreshedAt < 60 then return end
+		if os.clock() - refreshedAt < 15 then return end
 		refreshedAt = os.clock()
 		local fresh = httpGet(WHITELIST_URL)
 		local chunk = fresh and (loadstring or load)(fresh)
@@ -4087,7 +4087,9 @@ local lp = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 if env.JestTagCleanup then pcall(env.JestTagCleanup) end
 
-local SEND_SECS = 3 -- jeda lapor posisi dan baca daftar
+local READ_SECS = 1 -- jeda baca daftar: pengguna baru terdeteksi dalam kira-kira 1-2 detik
+local SEND_SECS = 2 -- jeda lapor posisi
+local HANG_SECS = 8 -- permintaan yang lebih lama dari ini tidak lagi ditunggu
 local EXPIRE_SECS = 15 -- laporan lebih tua dari ini dianggap sudah keluar
 local STYLE = {
 	Basic = { text = "BASIC", size = 40, ring = Color3.fromRGB(190, 190, 190), thick = 2, back = Color3.fromRGB(245, 245, 245) },
@@ -4247,19 +4249,24 @@ local function draw()
 	end
 end
 
-local function sync()
-	local now = Workspace:GetServerTimeNow()
+local sendError = nil
+local function report()
 	local root = rootOf(lp)
-	if root then
-		local p = root.Position
-		local _, err = call("PUT", mine, HttpService:JSONEncode({ t = now, x = p.X, y = p.Y, z = p.Z }))
-		if err then return "Gagal melapor: " .. err end
-	end
+	if not root then return end
+	local p = root.Position
+	local _, err = call("PUT", mine, HttpService:JSONEncode({ t = Workspace:GetServerTimeNow(), x = p.X, y = p.Y, z = p.Z }))
+	sendError = err
+end
+
+local newest = 0 -- nomor permintaan baca terakhir yang hasilnya dipakai
+local function sync(number)
 	local body, err = call("GET", room .. ".json")
 	if not body then return "Gagal membaca daftar: " .. err end
 	local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
 	if not ok then return "Balasan database tidak bisa dibaca" end
-	now = Workspace:GetServerTimeNow()
+	if not alive or number < newest then return nil end -- balasan lama yang datang terlambat
+	newest = number
+	local now = Workspace:GetServerTimeNow()
 	local found, count, unknown = {}, 0, false
 	local entries, notes = 0, {}
 	if type(data) == "table" then
@@ -4287,7 +4294,7 @@ local function sync()
 		end
 	end
 	present = found
-	if unknown then Role.refresh() end -- pelanggan yang baru ditambahkan ke whitelist
+	if unknown then task.spawn(Role.refresh) end -- pelanggan yang baru ditambahkan ke whitelist
 	local lines = {
 		("Pengguna JestHUB lain: %d (ketuk logo untuk teleport)"):format(count),
 		("Server ...%s | data di database: %d | ID saya: %d"):format(string.sub(game.JobId, -6), entries, lp.UserId),
@@ -4296,13 +4303,37 @@ local function sync()
 	return table.concat(lines, "\n")
 end
 
-task.spawn(function()
-	while alive do
-		local ok, result = pcall(sync)
-		if alive then setStatus(ok and result or ("Error: " .. tostring(result))) end
-		task.wait(SEND_SECS)
+-- kirim dan baca berjalan sendiri-sendiri; satu permintaan lambat tidak menahan yang lain
+local function every(secs, work)
+	task.spawn(function()
+		local busySince, number = nil, 0
+		while alive do
+			if not busySince or os.clock() - busySince >= HANG_SECS then
+				busySince, number = os.clock(), number + 1
+				local current = number
+				task.spawn(function()
+					work(current)
+					if current == number then busySince = nil end
+				end)
+			end
+			task.wait(secs)
+		end
+	end)
+end
+every(SEND_SECS, function() pcall(report) end)
+every(READ_SECS, function(number)
+	local ok, result = pcall(sync, number)
+	if not alive then return end
+	if not ok then
+		setStatus("Error: " .. tostring(result))
+	elseif sendError then
+		setStatus("Gagal melapor: " .. sendError)
+	elseif result then
+		setStatus(result)
 	end
-	call("DELETE", mine) -- setelah loop berhenti, agar PUT yang tertunda tidak menghidupkan lagi
+end)
+lp.CharacterAdded:Connect(function(ch)
+	if alive and ch:WaitForChild("HumanoidRootPart", 10) then pcall(report) end
 end)
 task.spawn(function()
 	while alive do
@@ -4314,6 +4345,10 @@ end)
 env.JestTagCleanup = function()
 	if not alive then return end
 	alive = false
+	task.spawn(function()
+		task.wait(1) -- beri waktu laporan yang sedang terkirim, agar tidak menghidupkan data lagi
+		call("DELETE", mine)
+	end)
 	for userId in pairs(tags) do dropTag(userId) end
 	pcall(function() folder:Destroy() end)
 	env.JestTagCleanup = nil
