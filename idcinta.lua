@@ -4462,6 +4462,29 @@ local function circle(parent, y, size, zindex)
 	floating(f, y)
 	return f
 end
+-- kilau bintang empat sudut dari dua batang yang meruncing: digambar, karena glyph bintang tampil kotak di Roblox
+local function sparkle(parent, at, size, color)
+	local star = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(at[1], at[2]), Size = UDim2.fromOffset(size, size),
+		BackgroundTransparency = 1, BorderSizePixel = 0,
+	}, parent)
+	local fade = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1),
+	})
+	for _, bar in ipairs({ { 3, size, 90 }, { size, 3, 0 } }) do
+		local ray = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(bar[1], bar[2]),
+			BackgroundColor3 = color, BorderSizePixel = 0,
+		}, star)
+		make("UIGradient", { Transparency = fade, Rotation = bar[3] }, ray)
+	end
+	local core = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(size // 3, size // 3),
+		BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+	}, star)
+	corner(core, size)
+	return make("UIScale", { Scale = 1 }, star)
+end
 local function ownerEffects(bb, btn, ringLine, text, size, top)
 	local center = top + size // 2
 
@@ -4494,13 +4517,8 @@ local function ownerEffects(bb, btn, ringLine, text, size, top)
 	local orbit = circle(bb, center, size + 34, 4)
 	for i, at in ipairs({ { 0.5, 0 }, { 1, 0.5 }, { 0.5, 1 }, { 0, 0.5 } }) do
 		local big = i % 2 == 1
-		local star = make("TextLabel", {
-			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(at[1], at[2]), Size = UDim2.fromOffset(18, 18),
-			BackgroundTransparency = 1, Text = "✦", TextSize = big and 17 or 12, Font = Enum.Font.GothamBold,
-			TextColor3 = big and GOLD or Color3.new(1, 1, 1), TextStrokeColor3 = PINK, TextStrokeTransparency = 0.3,
-		}, orbit)
-		UI.fx.tween(star, 0.35 + i * 0.12, { TextTransparency = 0.8, TextStrokeTransparency = 1 },
-			Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+		local twinkle = sparkle(orbit, at, big and 24 or 16, big and GOLD or Color3.new(1, 1, 1))
+		UI.fx.tween(twinkle, 0.35 + i * 0.12, { Scale = 0.35 }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
 	end
 	UI.fx.tween(orbit, 3.2, { Rotation = 360 }, Enum.EasingStyle.Linear, nil, -1)
 
