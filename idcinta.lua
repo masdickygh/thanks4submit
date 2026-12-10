@@ -4,6 +4,7 @@
   (Free/Premium/Owner) yang diperiksa dari whitelist jarak jauh sebelum GUI dibangun.
   Logika fitur lama (mancing, labirin, jual, dsb.) TIDAK diubah; yang ditambah
   hanya branding, tab Profil, dan gerbang role di sekitar modul Labirin.
+  Tab Hunting (ESP, aim assist, prioritas bidik, crosshair) ditambahkan: khusus Premium/Owner.
   STATUS: diuji dengan mock di Luau CLI. Di dalam game, BELUM diuji.
 ]]
 
@@ -25,6 +26,8 @@ if env.JestHubCleanup then pcall(env.JestHubCleanup) end
 if env.CipowHubCleanup then pcall(env.CipowHubCleanup) end -- nama lama, jaga kompatibilitas kalau masih tertinggal
 if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
+if env.HuntCleanup then pcall(env.HuntCleanup) end
+if env.RitmadaHunt and env.RitmadaHunt.unload then pcall(env.RitmadaHunt.unload) end -- script Hunting terpisah versi lama
 
 -- ===================================================================
 -- PENYAMARAN STRING (BUKAN enkripsi asli): nama brand, url logo, dan url
@@ -418,11 +421,11 @@ local function selectPage(page)
 	applyWindow()
 end
 
-local TAB_TOTAL = 3
+local TAB_TOTAL = 4
 function UI.page(icon, name)
 	tabCount += 1
 	local tab = make("TextButton", {
-		Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundColor3 = Theme.white, Text = icon .. " " .. name, TextSize = 12,
+		Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundColor3 = Theme.white, Text = icon .. " " .. name, TextSize = 11,
 		Font = Enum.Font.GothamBold, TextColor3 = Theme.textMuted, BorderSizePixel = 0, LayoutOrder = tabCount,
 	}, tabBar)
 	corner(tab, 8)
@@ -560,6 +563,11 @@ local mazePage = UI.page("🧭", "Labirin")
 if Role.tier == "Basic" then
 	mazePage.tab.Text = "🔒 Labirin"
 	mazePage.tab.TextColor3 = Theme.textMuted
+end
+local huntPage = UI.page("🏹", "Hunting")
+if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+	huntPage.tab.Text = "🔒 Hunting"
+	huntPage.tab.TextColor3 = Theme.textMuted
 end
 local profilePage = UI.page("👤", "Profil")
 
@@ -3074,6 +3082,809 @@ return true
 end
 
 -- ===================================================================
+-- FITUR HUNTING (khusus Premium/Owner)
+-- ESP hewan, aim assist kamera dengan prediksi gerak, prioritas bidik
+-- (crosshair / hewan termahal), crosshair, dan hitbox besar bawaan.
+-- ===================================================================
+local function startHunting(UI, page)
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+-- ===== gerbang role: untuk selain Premium/Owner, modul Hunting TIDAK PERNAH dibangun =====
+if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+	local lockCard = UI.card(page, "HUNTING TERKUNCI")
+	UI.place(lockCard, UI.label(nil, {
+		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
+		Text = "Fitur Hunting khusus role Premium/Owner. Role kamu saat ini: " .. tostring(Role.tier) .. ".",
+	}))
+	return true
+end
+
+-- bersihkan instance lama (modul ini dan script Hunting terpisah versi sebelumnya)
+if env.HuntCleanup then pcall(env.HuntCleanup) end
+if env.RitmadaHunt and env.RitmadaHunt.unload then pcall(env.RitmadaHunt.unload) end
+
+local Theme = UI.theme
+local camera = workspace.CurrentCamera
+
+-- ===================== pengaturan tetap =====================
+local HITBOX_SCALE = 8.0 -- selalu aktif; 1.0 = mati. Hanya mengubah ukuran kotak hit di data game sisi klien.
+local AIM_FOV = 60 -- derajat (lebar penuh kerucut bidik); hewan di luar kerucut ini tidak pernah dipilih
+local CFG = {
+	espOn = false, espMaxDist = 600,
+	aimOn = false,
+	priority = "crosshair", -- "crosshair" = terdekat ke crosshair, "price" = hewan termahal di dalam kerucut bidik
+	onlyWhileAiming = true,
+	aimPower = 1.0, -- hanya dipakai bila garis busur game tidak terbaca (asumsi lemparan penuh)
+	aimAlpha = 1.0, -- 1 = langsung pasang (tidak mewarisi goyangan kamera game)
+	stabilize = true, -- titik awal lemparan diperkirakan dari badan karakter, lalu dihaluskan
+	useBias = true, -- pakai selisih titik awal yang diukur dari lemparan asli Anda
+	lead = 0.0,
+}
+
+-- ===================== data game =====================
+-- Salinan nilai dari Hunting.luau; hanya dipakai bila require() gagal.
+local FALLBACK = {
+	SPECIES = {
+		{ id = "Quail", name = "Quail", hp = 1, loot = "QuailFeather", walk = 3, run = 20, color = Color3.fromRGB(176, 140, 96) },
+		{ id = "Junglefowl", name = "Junglefowl", hp = 1, loot = "JunglefowlFeather", walk = 3, run = 18, color = Color3.fromRGB(196, 72, 40) },
+		{ id = "Civet", name = "Civet", hp = 1, loot = "LuwakBeans", walk = 4, run = 18, color = Color3.fromRGB(110, 98, 86) },
+		{ id = "Monitor", name = "Monitor Lizard", hp = 2, loot = "MonitorScale", walk = 3, run = 12, color = Color3.fromRGB(78, 92, 60) },
+		{ id = "Boar", name = "Wild Boar", hp = 2, loot = "BoarTusk", walk = 4, run = 22, color = Color3.fromRGB(84, 64, 52) },
+		{ id = "Cemani", name = "Ayam Cemani", hp = 2, loot = "BlackFeather", walk = 3, run = 20, color = Color3.fromRGB(24, 24, 28) },
+		{ id = "BigTusk", name = "Big Tusk Boar", hp = 4, loot = "GiantTusk", walk = 4, run = 22, color = Color3.fromRGB(60, 44, 36) },
+		{ id = "KijangKencana", name = "Kijang Kencana", hp = 6, loot = "GoldenAntler", walk = 5, run = 30, legend = true, color = Color3.fromRGB(232, 182, 64) },
+	},
+	LOOT = { { id = "QuailFeather", price = 100 }, { id = "JunglefowlFeather", price = 200 }, { id = "LuwakBeans", price = 450 },
+		{ id = "MonitorScale", price = 550 }, { id = "BoarTusk", price = 900 }, { id = "BlackFeather", price = 3000 },
+		{ id = "GiantTusk", price = 6000 }, { id = "GoldenAntler", price = 250000 } },
+	WEAPONS = {
+		HuntingSpear = { damage = 1, charge = 0.7, gravity = 45, lift = 4, life = 1.6, speed = { 40, 85 } },
+		Slingshot = { damage = 1, charge = 0.6, gravity = 35, lift = 2, life = 1, speed = { 55, 115 } },
+	},
+	RIFLE = { damage = 3, range = 250 },
+	AIM = { crossThird = 0.4, crossFirst = 0.5 },
+}
+
+local function findPath(root, path)
+	local inst = root
+	for _, n in ipairs(path) do
+		inst = inst and inst:WaitForChild(n, 2)
+	end
+	return inst
+end
+local function tryRequire(path)
+	local ok, res = pcall(function()
+		local m = findPath(RS, path)
+		return m and require(m)
+	end)
+	return ok and res or nil
+end
+
+local Hunting = tryRequire({ "Shared", "Data", "Hunting" })
+local HuntStore = tryRequire({ "Game", "Stores", "HuntStore" })
+local ShotRules = tryRequire({ "Shared", "Modules", "ShotRules" })
+local Service = tryRequire({ "Game", "Features", "Services", "Hunting", "HuntingServiceClient" })
+
+local liveData = type(Hunting) == "table" and type(Hunting.SPECIES) == "table" and type(Hunting.WEAPONS) == "table"
+	and type(Hunting.RIFLE) == "table" and type(Hunting.LOOT) == "table"
+local D = liveData and Hunting or FALLBACK
+local AIMDATA = (liveData and type(Hunting.AIM) == "table") and Hunting.AIM or FALLBACK.AIM
+
+local speciesById, lootPrice = {}, {}
+for _, s in ipairs(D.SPECIES) do speciesById[s.id] = s end
+for _, l in ipairs(D.LOOT) do lootPrice[l.id] = l.price end
+
+-- ===================== status (satu baris di kartu) =====================
+local statusBox
+local statusAt, statusText = 0, ""
+local function setStatus(text, force)
+	if not statusBox or text == statusText then return end
+	local now = os.clock()
+	if not force and now - statusAt < 0.25 then return end
+	statusAt, statusText = now, text
+	statusBox.Text = text
+end
+
+-- ===================== matematika murni =====================
+local function lerp(a, b, t) return a + (b - a) * math.clamp(t, 0, 1) end
+
+-- Solusi balistik busur rendah. Posisi proyektil = o + dir*speed*t - (0, g*t^2/2, 0) (bentuk sama dengan ShotRules.arc).
+-- Hewan dianggap bergerak lurus: target + vel*(t + lead). Mengembalikan arahLuncur, waktuTerbang, titikCegat atau nil.
+local function solveArc(o, target, vel, speed, g, lead)
+	lead = lead or 0
+	local t = (target - o).Magnitude / speed
+	local p, theta, hx, hz
+	for _ = 1, 8 do
+		p = target + vel * (t + lead)
+		local d = p - o
+		hx, hz = d.X, d.Z
+		local dist = math.sqrt(hx * hx + hz * hz)
+		if dist < 1e-4 then return nil end
+		if g <= 0 then
+			t = d.Magnitude / speed
+			theta = math.atan2(d.Y, dist)
+		else
+			local s2 = speed * speed
+			local disc = s2 * s2 - g * (g * dist * dist + 2 * d.Y * s2)
+			if disc < 0 then return nil end
+			theta = math.atan((s2 - math.sqrt(disc)) / (g * dist))
+			t = dist / (speed * math.cos(theta))
+		end
+	end
+	local hm = math.sqrt(hx * hx + hz * hz)
+	return Vector3.new(hx / hm * math.cos(theta), math.sin(theta), hz / hm * math.cos(theta)), t, p
+end
+
+-- arah bidik (yang harus diikuti sinar crosshair) <-> arah luncur (ShotRules.launch menambah derajat lift)
+local function withLift(aim, liftDeg)
+	local hm = math.sqrt(aim.X * aim.X + aim.Z * aim.Z)
+	if hm < 1e-6 then return aim end
+	local e = math.clamp(math.atan2(aim.Y, hm) + math.rad(liftDeg), -1.5707, 1.5707)
+	return Vector3.new(aim.X / hm * math.cos(e), math.sin(e), aim.Z / hm * math.cos(e))
+end
+local function withoutLift(launch, liftDeg)
+	return withLift(launch, -liftDeg)
+end
+
+-- ===================== senjata (otomatis dari tool yang dipegang) =====================
+local function currentWeaponName()
+	local ch = lp.Character
+	local tool = ch and ch:FindFirstChildOfClass("Tool")
+	if tool and (tool.Name == "HuntingSpear" or tool.Name == "Slingshot" or tool.Name == "ScopeRifle") then
+		return tool.Name
+	end
+	return nil
+end
+
+local function weaponInfo(name)
+	if name == "HuntingSpear" or name == "Slingshot" then
+		local w = D.WEAPONS[name]
+		return { kind = "arc", gravity = w.gravity, lift = w.lift, life = w.life, speed = w.speed, damage = w.damage, charge = w.charge or 0.7 }
+	elseif name == "ScopeRifle" then
+		return { kind = "ray", range = D.RIFLE.range, damage = D.RIFLE.damage }
+	end
+end
+
+-- ===================== pelacakan hewan =====================
+local tracks = {}
+local conns = {}
+local espFolder = Instance.new("Folder")
+espFolder.Name = "HuntEsp"
+espFolder.Parent = UI.gui
+
+local function isTemplate(inst)
+	local a = inst.Parent
+	while a do
+		if a.Name == "Animals" and a.Parent and a.Parent.Name == "Hunting" then return true end
+		a = a.Parent
+	end
+	return false
+end
+
+local function speciesOf(inst)
+	if speciesById[inst.Name] then return speciesById[inst.Name] end
+	for _, k in ipairs({ "Species", "species", "Kind", "Id", "id" }) do
+		local v = inst:GetAttribute(k)
+		if type(v) == "string" and speciesById[v] then return speciesById[v] end
+	end
+end
+
+local function fmtMoney(n)
+	local s = tostring(math.floor(n))
+	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return "Rp " .. (out:gsub("^,", ""))
+end
+local function priceOf(tr) return lootPrice[tr.spec.loot] or 0 end
+
+local function makeEsp(tr)
+	local hl = Instance.new("Highlight")
+	hl.Adornee = tr.model
+	hl.FillColor = tr.spec.color or Color3.new(1, 1, 1)
+	hl.FillTransparency = 0.6
+	hl.OutlineColor = tr.spec.legend and Color3.fromRGB(255, 215, 0) or Color3.new(1, 1, 1)
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Enabled = false
+	hl.Parent = espFolder
+	tr.hl = hl
+
+	local part = tr.model.PrimaryPart or tr.model:FindFirstChildWhichIsA("BasePart", true)
+	local bb = Instance.new("BillboardGui")
+	bb.Adornee = part
+	bb.AlwaysOnTop = true
+	bb.Size = UDim2.fromOffset(190, 34)
+	bb.StudsOffsetWorldSpace = Vector3.new(0, 3, 0)
+	bb.Enabled = false
+	bb.Parent = espFolder
+	local lbl = Instance.new("TextLabel")
+	lbl.BackgroundTransparency = 1
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 13
+	lbl.TextColor3 = tr.spec.legend and Color3.fromRGB(255, 215, 0) or Color3.new(1, 1, 1)
+	lbl.TextStrokeTransparency = 0.3
+	lbl.Parent = bb
+	tr.bb, tr.lbl = bb, lbl
+end
+
+local function removeTrack(model)
+	local tr = tracks[model]
+	if not tr then return end
+	tracks[model] = nil
+	if tr.hl then tr.hl:Destroy() end
+	if tr.bb then tr.bb:Destroy() end
+end
+
+local function addCandidate(inst)
+	if tracks[inst] or not inst:IsA("Model") then return end
+	local spec = speciesOf(inst)
+	if not spec or isTemplate(inst) then return end
+	if lp.Character and inst:IsDescendantOf(lp.Character) then return end
+	if not inst:FindFirstChildWhichIsA("BasePart", true) then return end
+	local tr = { model = inst, spec = spec, s = {}, vel = Vector3.zero, pos = inst:GetBoundingBox().Position }
+	tracks[inst] = tr
+	makeEsp(tr)
+end
+
+-- kecepatan dari sampel posisi selama `win` detik terakhir
+local function velOver(s, now, win)
+	local a = s[1]
+	for i = 1, #s do
+		if now - s[i][1] <= win then a = s[i] break end
+	end
+	local b = s[#s]
+	local dt = b[1] - a[1]
+	if dt < 0.04 then return nil end
+	return (b[2] - a[2]) / dt
+end
+
+local function updateTrack(tr, now)
+	local pos = tr.model:GetBoundingBox().Position
+	tr.pos = pos
+	table.insert(tr.s, { now, pos })
+	while #tr.s > 2 and now - tr.s[1][1] > 0.5 do table.remove(tr.s, 1) end
+	local vL = velOver(tr.s, now, 0.4)
+	local vS = velOver(tr.s, now, 0.12)
+	local v = vL or Vector3.zero
+	if vL and vS then
+		local ml, ms = vL.Magnitude, vS.Magnitude
+		if ml > 0.5 and ms > 0.5 then
+			-- arah baru saja berubah (> ~20 derajat): pakai jendela pendek agar lead ikut berbelok
+			if vL:Dot(vS) / (ml * ms) < 0.94 then v = vS end
+		elseif ms < 0.5 and ml > 0.5 then
+			v = Vector3.zero -- baru berhenti
+		end
+	end
+	v = Vector3.new(v.X, 0, v.Z) -- hewan mengikuti tanah; kecepatan vertikal tidak diekstrapolasi
+	local sp = v.Magnitude
+	if sp < 0.6 then
+		v = Vector3.zero
+	else
+		local run = tr.spec.run or 20
+		if sp > run * 1.6 + 3 then
+			v = Vector3.zero -- sampel teleport / respawn
+		else
+			for _, c in ipairs({ tr.spec.walk, tr.spec.run }) do
+				if c and math.abs(sp - c) < 0.2 * c then v = v.Unit * c break end
+			end
+		end
+	end
+	tr.vel = v
+end
+
+-- ===================== perkiraan titik awal lemparan =====================
+local yawCF, smoothRel = CFrame.new(), nil
+local originBias = nil -- selisih (ruang-kamera) yang diukur dari lemparan asli
+local lastOrigin = nil
+
+local function estimateOrigin(cf)
+	local ch = lp.Character
+	local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+	local o = cf.Position
+	if CFG.stabilize and hrp then
+		local look = cf.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude > 1e-3 then yawCF = CFrame.lookAt(Vector3.zero, flat) end
+		local rel = yawCF:PointToObjectSpace(cf.Position - hrp.Position)
+		smoothRel = smoothRel and smoothRel:Lerp(rel, 0.08) or rel
+		o = hrp.Position + yawCF:VectorToWorldSpace(smoothRel)
+	end
+	lastOrigin = o
+	if CFG.useBias and originBias then
+		o = o + cf:VectorToWorldSpace(originBias)
+	end
+	return o
+end
+
+local function handleOrigin()
+	local ch = lp.Character
+	local tool = ch and ch:FindFirstChildOfClass("Tool")
+	local handle = tool and tool:FindFirstChild("Handle")
+	if handle and handle:IsA("BasePart") then return handle.Position end
+	if ch then return ch:GetPivot().Position + Vector3.new(0, 1.5, 0) end
+end
+
+-- ===================== crosshair =====================
+-- Titik layar tempat game menembakkan sinar bidik (Throw.luau: ViewportPointToRay(X/2, Y*cross)); cross = crossFirst
+-- di first person, crossThird selain itu. Mode first person dinilai dari JARAK ZOOM kamera ke fokusnya (bukan jarak
+-- ke kepala yang ikut naik-turun saat melompat) dengan histeresis, supaya crosshair tidak bergeser saat karakter lompat.
+local firstPerson = false
+local function crosshairY()
+	local cam = workspace.CurrentCamera
+	if cam then
+		if lp.CameraMode == Enum.CameraMode.LockFirstPerson then
+			firstPerson = true
+		else
+			local zoom = (cam.CFrame.Position - cam.Focus.Position).Magnitude
+			if firstPerson then
+				if zoom > 1.6 then firstPerson = false end
+			elseif zoom < 0.8 then
+				firstPerson = true
+			end
+		end
+	end
+	return firstPerson and (AIMDATA.crossFirst or 0.5) or (AIMDATA.crossThird or 0.5)
+end
+
+local crossGui, cross, crossParts = nil, nil, {}
+do
+	local okC = pcall(function()
+		crossGui = Instance.new("ScreenGui")
+		crossGui.Name = "JestHuntCross"
+		crossGui.ResetOnSpawn = false
+		crossGui.IgnoreGuiInset = true
+		crossGui.DisplayOrder = 998
+		crossGui.Parent = UI.gui.Parent
+		cross = UI.make("Frame", { Name = "Cross", Size = UDim2.fromOffset(30, 30), AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.4), BackgroundTransparency = 1, Visible = false }, crossGui)
+		local function piece(size, pos)
+			local f = UI.make("Frame", { Size = size, Position = pos, BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, cross)
+			UI.make("UIStroke", { Thickness = 1, Color = Color3.new(0, 0, 0) }, f)
+			table.insert(crossParts, f)
+		end
+		piece(UDim2.fromOffset(3, 3), UDim2.fromOffset(13, 13))
+		piece(UDim2.fromOffset(2, 7), UDim2.fromOffset(14, 2))
+		piece(UDim2.fromOffset(2, 7), UDim2.fromOffset(14, 21))
+		piece(UDim2.fromOffset(7, 2), UDim2.fromOffset(2, 14))
+		piece(UDim2.fromOffset(7, 2), UDim2.fromOffset(21, 14))
+	end)
+	if not okC then
+		cross = nil
+		if crossGui then pcall(function() crossGui:Destroy() end) crossGui = nil end
+	end
+end
+
+-- ===================== penanda hewan terkunci =====================
+local lockedModel, lockSince, lockSeen = nil, 0, 0
+local lockHl
+local function showLock(model)
+	if not lockHl or not lockHl.Parent then
+		lockHl = Instance.new("Highlight")
+		lockHl.FillColor = Color3.fromRGB(255, 50, 50)
+		lockHl.OutlineColor = Color3.new(1, 1, 1)
+		lockHl.FillTransparency = 0.35
+		lockHl.OutlineTransparency = 0
+		lockHl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		lockHl.Parent = espFolder
+	end
+	lockHl.Adornee = model
+	lockHl.Enabled = true
+	lockSeen = os.clock()
+end
+local function hideLock()
+	if lockHl then lockHl.Enabled = false end
+end
+
+-- ===================== pemilihan target =====================
+-- cands: { tr, ang, price, aim, info } -- sudah di dalam kerucut dan terjangkau.
+-- crosshair: terdekat ke crosshair; berpindah hanya bila hewan lain jelas lebih dekat.
+-- price: hewan termahal di dalam kerucut (seri -> terdekat); berpindah hanya ke hewan yang LEBIH mahal.
+-- Di kedua mode, target yang sedang terkunci dipertahankan minimal 0,35 detik.
+local function choose(cands, now)
+	local lockedC
+	for _, c in ipairs(cands) do
+		if c.tr.model == lockedModel then lockedC = c break end
+	end
+	local best
+	if CFG.priority == "price" then
+		for _, c in ipairs(cands) do
+			if not best or c.price > best.price or (c.price == best.price and c.ang < best.ang) then best = c end
+		end
+		if lockedC and best and best.tr.model ~= lockedModel then
+			if best.price <= lockedC.price or now - lockSince <= 0.35 then best = lockedC end
+		end
+	else
+		for _, c in ipairs(cands) do
+			if not best or c.ang < best.ang then best = c end
+		end
+		if lockedC and best and best.tr.model ~= lockedModel then
+			if not (best.ang < lockedC.ang * 0.6 and now - lockSince > 0.35) then best = lockedC end
+		end
+	end
+	return best
+end
+
+-- ===================== bidik =====================
+-- Metode utama: baca garis busur bawaan game dengan membungkus ShotRules.arc (titik awal, kecepatan, gravitasi),
+-- pelajari hubungan arah kamera -> arah luncur game, lalu putar kamera agar garis game itu melewati posisi hewan.
+-- Cadangan (garis tidak terbaca): hitung lemparan dari data senjata dan bidik kamera langsung.
+local captured = nil -- busur preview terakhir dari game: { o, v, g, t }
+local capCtx = nil -- konteks filter, hanya terisi saat senjata busur sedang dibidik
+
+local function computeAim(origin, tr, w, speed, g)
+	if w.kind == "ray" then
+		if (tr.pos - origin).Magnitude > w.range then return nil end
+		local p = tr.pos + tr.vel * math.max(CFG.lead, 0)
+		return (p - origin).Unit, p, nil
+	end
+	local launch, t, p = solveArc(origin, tr.pos, tr.vel, speed, g, CFG.lead)
+	if not launch or t > w.life then return nil end
+	return withoutLift(launch, w.lift), p, { launch = launch, T = t }
+end
+
+-- cadangan: kamera yang sinar crosshair-nya mengikuti arah d
+local function cameraForAim(camPos, d)
+	return CFrame.new(camPos) * CFrame.lookAt(Vector3.zero, d).Rotation
+end
+
+-- Kamera yang membuat arah luncur game sama dengan `launch`, diberi arah luncur game dalam ruang-kamera `lloc`
+-- (bebas roll: pengurangan yaw/pitch, tepat bila lloc tidak punya komponen menyamping).
+local function cameraForLaunch(camPos, launch, lloc)
+	local pT = math.asin(math.clamp(launch.Y, -1, 1))
+	local yT = math.atan2(-launch.X, -launch.Z)
+	local pL = math.asin(math.clamp(lloc.Y, -1, 1))
+	local yL = math.atan2(-lloc.X, -lloc.Z)
+	local pitch = math.clamp(pT - pL, -1.45, 1.45)
+	return CFrame.new(camPos) * CFrame.Angles(0, yT - yL, 0) * CFrame.Angles(pitch, 0, 0)
+end
+
+local wasOpen, sessionStart, sessionNoted = false, 0, false
+local calib = { vec = nil, n = 0, stable = 0, lastT = 0 }
+local overrodeAt = 0
+local lastLock
+local function resetCalib() calib.vec, calib.n, calib.stable, calib.lastT = nil, 0, 0, 0 end
+
+local function aimGateOpen()
+	if not CFG.onlyWhileAiming then return true end
+	if HuntStore then
+		local ok1, aiming = pcall(function() return HuntStore.aiming() end)
+		local ok2, scope = pcall(function() return HuntStore.scope() end)
+		if ok1 or ok2 then return (ok1 and aiming == true) or (ok2 and scope ~= nil) end
+	end
+	return #UIS:GetMouseButtonsPressed() > 0
+end
+
+-- pilih target SEBELUM membidik: hewan terpilih diberi garis merah, dan tetap jadi kunci saat mulai membidik
+local function preselect(nm)
+	local w = D.WEAPONS[nm]
+	if type(w) ~= "table" or type(w.speed) ~= "table" or type(w.gravity) ~= "number" then return end
+	local origin = handleOrigin()
+	if not origin then return end
+	local vp = camera.ViewportSize
+	local ray = camera:ViewportPointToRay(vp.X / 2, vp.Y * crosshairY())
+	local look = ray.Direction.Unit
+	local camPos = camera.CFrame.Position
+	local now = os.clock()
+	local half = math.rad(AIM_FOV / 2)
+	local speed = w.speed[2]
+	local cands = {}
+	for model, tr in pairs(tracks) do
+		local to = tr.pos - camPos
+		if to.Magnitude > 1 then
+			local ang = math.acos(math.clamp(look:Dot(to.Unit), -1, 1))
+			local limit = (model == lockedModel) and half * 1.5 or half
+			if ang <= limit then
+				local launch, t = solveArc(origin, tr.pos, tr.vel, speed, w.gravity, CFG.lead)
+				if launch and t <= (w.life or 2) then
+					cands[#cands + 1] = { tr = tr, ang = ang, price = priceOf(tr) }
+				end
+			end
+		end
+	end
+	local pick = choose(cands, now)
+	if pick then
+		if pick.tr.model ~= lockedModel then lockedModel, lockSince = pick.tr.model, now end
+		showLock(pick.tr.model)
+		setStatus(("Target: %s (%s) | %dm"):format(pick.tr.spec.name, fmtMoney(pick.price), (pick.tr.pos - origin).Magnitude))
+	else
+		lockedModel = nil
+		setStatus("Tidak ada hewan di dalam kerucut bidik")
+	end
+end
+
+local previewErr = false
+local function aimStep()
+	local now = os.clock()
+	camera = workspace.CurrentCamera or camera
+	local cf = camera.CFrame
+	local nm = currentWeaponName()
+	local arcWeapon = nm == "HuntingSpear" or nm == "Slingshot"
+	local open = CFG.aimOn and aimGateOpen()
+	local w = (open and nm) and weaponInfo(nm) or nil
+	if not (open and w) then
+		wasOpen = false
+		capCtx, captured, lastLock = nil, nil, nil
+		resetCalib()
+		estimateOrigin(cf) -- menjaga filter titik awal tetap hangat
+		if CFG.aimOn and arcWeapon and not open then
+			local okP = pcall(preselect, nm)
+			if not okP and not previewErr then
+				previewErr = true
+				setStatus("Pratinjau target gagal", true)
+			end
+		else
+			lockedModel = nil
+		end
+		if os.clock() - lockSeen > 0.25 then hideLock() end
+		return
+	end
+	if not wasOpen then
+		sessionStart, sessionNoted, overrodeAt = now, false, 0
+		resetCalib()
+	end
+	wasOpen = true
+
+	if w.kind == "arc" then
+		capCtx = { s1 = w.speed[1], s2 = w.speed[2], g = w.gravity, cam = cf.Position }
+	else
+		capCtx = nil
+	end
+	local capAge = (captured and w.kind == "arc") and (now - captured.t) or math.huge
+	local cap = capAge < 0.6 and captured or nil
+	if w.kind == "arc" and not sessionNoted and now - sessionStart > 0.6 then
+		sessionNoted = true
+		if not cap then setStatus("Garis busur game tidak terbaca: bidik memakai data senjata", true) end
+	end
+
+	-- pelajari hubungan arah luncur game dengan kamera, hanya dari frame yang tidak kita ubah
+	if cap and capAge < 0.15 and cap.t ~= calib.lastT and now - overrodeAt > 0.05 then
+		calib.lastT = cap.t
+		local v = cf:VectorToObjectSpace(cap.v.Unit)
+		if calib.vec then
+			local ang = math.deg(math.acos(math.clamp(calib.vec:Dot(v), -1, 1)))
+			calib.stable = ang < 0.5 and calib.stable + 1 or 0
+			calib.vec = calib.vec:Lerp(v, 0.4).Unit
+		else
+			calib.vec = v
+		end
+		calib.n += 1
+	end
+	local calibReady = calib.vec ~= nil and (calib.stable >= 3 or (calib.n >= 2 and now - sessionStart > 1.2))
+
+	local modelOrigin = estimateOrigin(cf)
+	local origin = cap and cap.o or modelOrigin
+	local speed, g
+	if w.kind == "arc" then
+		if cap then
+			speed, g = cap.v.Magnitude, cap.g
+		else
+			speed, g = lerp(w.speed[1], w.speed[2], CFG.aimPower), w.gravity
+		end
+	end
+
+	-- kandidat di dalam kerucut bidik (hewan yang sedang terkunci boleh sedikit lebih lebar)
+	local half = math.rad(AIM_FOV / 2)
+	local cands = {}
+	for model, tr in pairs(tracks) do
+		local to = tr.pos - origin
+		if to.Magnitude > 1 then
+			local ang = math.acos(math.clamp(cf.LookVector:Dot(to.Unit), -1, 1))
+			local limit = (model == lockedModel) and half * 1.5 or half
+			if ang <= limit then
+				local aim, _, info = computeAim(origin, tr, w, speed, g)
+				if aim then
+					cands[#cands + 1] = { tr = tr, ang = ang, price = priceOf(tr), aim = aim, info = info }
+				end
+			end
+		end
+	end
+	local pick = choose(cands, now)
+	if not pick then
+		lockedModel, lastLock = nil, nil
+		setStatus("Tidak ada hewan di dalam kerucut bidik")
+		return
+	end
+	if pick.tr.model ~= lockedModel then lockedModel, lockSince = pick.tr.model, now end
+	showLock(pick.tr.model)
+	local best, bestAim, bestInfo = pick.tr, pick.aim, pick.info
+
+	local final
+	if cap and bestInfo then
+		if not calibReady then return end -- masih belajar hubungan kamera -> luncur: kamera dibiarkan
+		if lastLock and now - overrodeAt < 0.1 then
+			local err = math.deg(math.acos(math.clamp(cap.v.Unit:Dot(lastLock.launch), -1, 1)))
+			setStatus(("KUNCI: %s (%s) | v=%.0f | selisih busur %.1f°"):format(best.spec.name, fmtMoney(pick.price), speed, err))
+		end
+		final = cameraForLaunch(cf.Position, bestInfo.launch, calib.vec)
+	else
+		setStatus(("KUNCI: %s (%s)"):format(best.spec.name, fmtMoney(pick.price)))
+		final = cameraForAim(cf.Position, bestAim)
+	end
+	lastLock = { t = now, launch = bestInfo and bestInfo.launch or bestAim }
+	overrodeAt = now
+	camera.CFrame = (CFG.aimAlpha >= 0.999) and final or cf:Lerp(final, CFG.aimAlpha)
+end
+
+-- ===================== pengait ke game =====================
+local function trySet(t, k, v)
+	if pcall(function() t[k] = v end) then return true end
+	if setreadonly then
+		pcall(setreadonly, t, false)
+		return pcall(function() t[k] = v end)
+	end
+	return false
+end
+
+-- baca busur preview game
+local origArc
+if type(ShotRules) == "table" and type(ShotRules.arc) == "function" then
+	local orig = ShotRules.arc
+	local ok = trySet(ShotRules, "arc", function(o, v, g, t)
+		local c = capCtx
+		if c and typeof(o) == "Vector3" and typeof(v) == "Vector3" and type(g) == "number" then
+			local m = v.Magnitude
+			if m >= c.s1 * 0.8 and m <= c.s2 * 1.25 and math.abs(g - c.g) < 1 and (o - c.cam).Magnitude < 30 then
+				captured = { o = o, v = v, g = g, t = os.clock() }
+			end
+		end
+		return orig(o, v, g, t)
+	end)
+	if ok then origArc = orig end
+end
+
+-- ukur selisih titik awal lemparan asli (Service.throw / fire) dibanding perkiraan kita
+local hooked = {}
+local function onThrow(...)
+	local n = select("#", ...)
+	local args = { ... }
+	local cf = camera.CFrame
+	for i = 1, n do
+		local a = args[i]
+		if typeof(a) == "Vector3" and (a - cf.Position).Magnitude < 25 and math.abs(a.Magnitude - 1) > 0.02 then
+			if lastOrigin then
+				local b = cf:VectorToObjectSpace(a - lastOrigin)
+				if b.Magnitude < 12 then originBias = originBias and originBias:Lerp(b, 0.5) or b end
+			end
+			break
+		end
+	end
+end
+if type(Service) == "table" then
+	for _, key in ipairs({ "throw", "fire" }) do
+		local orig = rawget(Service, key)
+		if type(orig) == "function" then
+			Service[key] = function(...)
+				pcall(onThrow, ...)
+				return orig(...)
+			end
+			hooked[#hooked + 1] = { key, orig }
+		end
+	end
+end
+
+-- hitbox besar bawaan: skala ukuran kotak hit per spesies di data game (sisi klien)
+local sizeOrig = {}
+if liveData and HITBOX_SCALE ~= 1 then
+	for _, sp in ipairs(D.SPECIES) do
+		local sz = sp.size
+		if type(sz) == "table" and type(sz[1]) == "number" then
+			sizeOrig[sp] = { sz[1], sz[2], sz[3] }
+			for i = 1, 3 do trySet(sz, i, sizeOrig[sp][i] * HITBOX_SCALE) end
+		end
+	end
+end
+
+-- ===================== GUI (kartu di tab Hunting) =====================
+local card = UI.card(page, "HUNTING")
+UI.toggle(card, "ESP hewan", function() return CFG.espOn end, function() CFG.espOn = not CFG.espOn end)
+UI.toggle(card, "Aim assist", function() return CFG.aimOn end, function()
+	CFG.aimOn = not CFG.aimOn
+	lockedModel = nil
+end)
+local PRIORITY_TEXT = {
+	crosshair = "🎯 Prioritas bidik: Crosshair",
+	price = "💰 Prioritas bidik: Hewan termahal",
+}
+local prioBtn
+prioBtn = UI.button(card, PRIORITY_TEXT[CFG.priority], "soft", function()
+	CFG.priority = (CFG.priority == "crosshair") and "price" or "crosshair"
+	prioBtn.Text = PRIORITY_TEXT[CFG.priority]
+	lockedModel = nil
+end)
+statusBox = UI.status(card, 44)
+statusBox.Text = "Siap. Nyalakan ESP dan Aim assist."
+
+-- ===================== loop utama =====================
+for _, d in ipairs(workspace:GetDescendants()) do addCandidate(d) end
+conns[#conns + 1] = workspace.DescendantAdded:Connect(function(d) task.defer(addCandidate, d) end)
+
+-- pembaruan jejak berjalan tepat sebelum langkah bidik agar keduanya melihat posisi hewan frame yang sama
+RunService:BindToRenderStep("JestHuntTrack", Enum.RenderPriority.Last.Value - 1, function()
+	local now = os.clock()
+	for model, tr in pairs(tracks) do
+		if not model:IsDescendantOf(workspace) then removeTrack(model) else updateTrack(tr, now) end
+	end
+end)
+local aimErrShown = false
+RunService:BindToRenderStep("JestHuntAim", Enum.RenderPriority.Last.Value, function()
+	local ok, err = pcall(aimStep)
+	if not ok and not aimErrShown then
+		aimErrShown = true
+		setStatus("Error bidik: " .. tostring(err), true)
+	end
+end)
+
+local espAcc = 0
+conns[#conns + 1] = RunService.Heartbeat:Connect(function(dt)
+	espAcc += dt
+	if espAcc < 0.1 then return end
+	espAcc = 0
+	local nm = currentWeaponName()
+	local w = nm and weaponInfo(nm)
+	local dmg = (w and w.damage) or 1
+	local camPos = camera.CFrame.Position
+	for _, tr in pairs(tracks) do
+		local dist = (tr.pos - camPos).Magnitude
+		local on = CFG.espOn and dist <= CFG.espMaxDist
+		if tr.hl then tr.hl.Enabled = on end
+		if tr.bb then tr.bb.Enabled = on end
+		if on then
+			local parts = { tr.spec.name, ("%dm"):format(dist) }
+			local price = lootPrice[tr.spec.loot]
+			if price then parts[#parts + 1] = fmtMoney(price) end
+			parts[#parts + 1] = ("%d hit"):format(math.ceil((tr.spec.hp or 1) / dmg))
+			parts[#parts + 1] = ("%.0f st/s"):format(tr.vel.Magnitude)
+			if tr.spec.legend then parts[1] = "★ " .. parts[1] end
+			tr.lbl.Text = table.concat(parts, " · ")
+		end
+	end
+end)
+
+-- crosshair: tampil selama memegang tombak/ketapel, membidik atau tidak; posisi dihaluskan
+local crossYS
+conns[#conns + 1] = RunService.RenderStepped:Connect(function(dt)
+	if not cross then return end
+	local nm = currentWeaponName()
+	local show = nm == "HuntingSpear" or nm == "Slingshot"
+	if show and HuntStore then
+		local ok2, scope = pcall(function() return HuntStore.scope() end)
+		if ok2 and scope ~= nil then show = false end
+	end
+	cross.Visible = show
+	if show then
+		local target = crosshairY()
+		crossYS = crossYS and (crossYS + (target - crossYS) * math.min(1, dt * 14)) or target
+		cross.Position = UDim2.fromScale(0.5, crossYS)
+		local col = (os.clock() - lockSeen < 0.25) and Color3.fromRGB(255, 60, 60) or Color3.new(1, 1, 1)
+		for _, f in ipairs(crossParts) do f.BackgroundColor3 = col end
+	end
+end)
+
+-- ===== cleanup (satu jalur) =====
+env.HuntCleanup = function()
+	pcall(function() RunService:UnbindFromRenderStep("JestHuntAim") end)
+	pcall(function() RunService:UnbindFromRenderStep("JestHuntTrack") end)
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	if origArc and type(ShotRules) == "table" then trySet(ShotRules, "arc", origArc) end
+	if type(Service) == "table" then
+		for _, h in ipairs(hooked) do Service[h[1]] = h[2] end
+	end
+	for sp, o in pairs(sizeOrig) do
+		for i = 1, 3 do trySet(sp.size, i, o[i]) end
+	end
+	for m in pairs(tracks) do removeTrack(m) end
+	pcall(function() espFolder:Destroy() end)
+	if crossGui then pcall(function() crossGui:Destroy() end) end
+	env.HuntCleanup = nil
+end
+return true
+end
+
+-- ===================================================================
 -- MULAI DAN PENUTUPAN
 -- ===================================================================
 env.JestHubCleanup = function()
@@ -3081,6 +3892,7 @@ env.JestHubCleanup = function()
 	UI.alive = false
 	if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 	if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
+	if env.HuntCleanup then pcall(env.HuntCleanup) end
 	for _, c in ipairs(hubConnections) do pcall(function() c:Disconnect() end) end
 	pcall(function() gui:Destroy() end)
 	env.JestHubCleanup = nil
@@ -3094,6 +3906,7 @@ local function start(name, page, fn, ...)
 	if not UI.alive then -- hub ditutup saat fitur masih memuat
 		if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 		if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
+		if env.HuntCleanup then pcall(env.HuntCleanup) end
 		return
 	end
 	if ok and result then return end
@@ -3191,6 +4004,7 @@ end
 
 task.spawn(start, "MANCING", fishPage, startFishing)
 task.spawn(start, "LABIRIN", mazePage, startMaze)
+task.spawn(start, "HUNTING", huntPage, startHunting)
 task.spawn(start, "PROFIL", profilePage, startProfile)
 
 task.spawn(function()
