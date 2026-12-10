@@ -403,7 +403,6 @@ local tabBar = make("Frame", {
 corner(tabBar, 10)
 stroke(tabBar)
 padding(tabBar, 3, 3)
-make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, tabBar)
 
 local bubble = make("TextButton", {
 	Size = UDim2.fromOffset(50, 50), Position = UDim2.fromOffset(8, 56), BackgroundColor3 = Theme.yellow, Text = "🎣",
@@ -449,10 +448,14 @@ local TAB_TOTAL = 4
 function UI.page(icon, name)
 	tabCount += 1
 	local tab = make("TextButton", {
+		-- posisi tetap per tab (tanpa UIListLayout) dan teks mengecil bila tidak muat
+		Position = UDim2.new((tabCount - 1) / TAB_TOTAL, 1, 0, 0), TextScaled = true,
 		Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundColor3 = Theme.white, Text = icon .. " " .. name, TextSize = 11,
 		Font = Enum.Font.GothamBold, TextColor3 = Theme.textMuted, BorderSizePixel = 0, LayoutOrder = tabCount,
 	}, tabBar)
 	corner(tab, 8)
+	make("UITextSizeConstraint", { MaxTextSize = 11, MinTextSize = 7 }, tab)
+	padding(tab, 2, 0)
 	local frame = make("ScrollingFrame", {
 		Position = UDim2.fromOffset(0, 90), Size = UDim2.new(1, 0, 1, -96), BackgroundTransparency = 1, BorderSizePixel = 0,
 		ScrollBarThickness = 4, ScrollBarImageColor3 = Theme.yellowDeep, AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -1708,10 +1711,10 @@ safe("tas", refreshBag)
 local refreshRarity, refreshThr
 if Role.tier == "Basic" then
 	local lockCard = UI.card(page, "FAVORIT & JUAL TERKUNCI")
-	UI.label(lockCard, {
+	UI.place(lockCard, UI.label(nil, {
 		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
 		Text = "Auto Favorit dan Auto Jual khusus role Premium/Owner. Role kamu saat ini: Basic. Auto Pancing di atas tetap aktif penuh.",
-	})
+	}))
 	S.favOn, S.sellOn = false, false
 	refreshRarity = function() end
 	refreshThr = function() end
