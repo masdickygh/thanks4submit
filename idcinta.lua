@@ -194,17 +194,21 @@ end
 -- TEMA DAN KOMPONEN GUI
 -- ===================================================================
 local Theme = {
-	yellow = Color3.fromRGB(255, 202, 24),
-	yellowDeep = Color3.fromRGB(232, 168, 0),
-	yellowSoft = Color3.fromRGB(255, 243, 196),
-	white = Color3.fromRGB(255, 255, 255),
-	cream = Color3.fromRGB(255, 251, 237),
-	line = Color3.fromRGB(242, 223, 160),
-	text = Color3.fromRGB(52, 41, 8),
-	textMuted = Color3.fromRGB(128, 110, 64),
-	off = Color3.fromRGB(214, 210, 198),
-	danger = Color3.fromRGB(222, 70, 60),
-	dangerSoft = Color3.fromRGB(255, 232, 228),
+	bg = Color3.fromRGB(14, 15, 21),
+	headerBg = Color3.fromRGB(20, 21, 29),
+	yellow = Color3.fromRGB(255, 200, 46),
+	yellowDeep = Color3.fromRGB(240, 176, 24),
+	yellowSoft = Color3.fromRGB(54, 45, 22),
+	white = Color3.fromRGB(24, 26, 35), -- permukaan kartu
+	cream = Color3.fromRGB(34, 37, 49), -- baris di dalam kartu
+	line = Color3.fromRGB(58, 62, 80),
+	text = Color3.fromRGB(240, 237, 228),
+	textMuted = Color3.fromRGB(152, 155, 174),
+	off = Color3.fromRGB(66, 70, 88),
+	danger = Color3.fromRGB(255, 96, 92),
+	dangerSoft = Color3.fromRGB(62, 30, 36),
+	snow = Color3.fromRGB(255, 255, 255),
+	onAccent = Color3.fromRGB(36, 27, 4), -- teks di atas warna emas
 	-- warna khusus minimap
 	mapBg = Color3.fromRGB(255, 252, 240),
 	mapWall = Color3.fromRGB(120, 92, 20),
@@ -268,6 +272,92 @@ local function padding(inst, x, y)
 end
 UI.make, UI.corner, UI.stroke, UI.padding = make, corner, stroke, padding
 
+-- ----- animasi bersama -----
+local FX = {}
+UI.fx = FX
+do
+	local TweenService
+	pcall(function() TweenService = game:GetService("TweenService") end)
+	-- repeats ~= 0 berarti animasi hiasan berulang; kalau tween tidak tersedia, dilewati saja
+	function FX.tween(inst, secs, props, style, direction, repeats, reverses)
+		local ok = TweenService and pcall(function()
+			TweenService:Create(inst, TweenInfo.new(secs, style or Enum.EasingStyle.Quint,
+				direction or Enum.EasingDirection.Out, repeats or 0, reverses or false), props):Play()
+		end)
+		if not ok and (repeats or 0) == 0 then
+			for k, v in pairs(props) do inst[k] = v end
+		end
+	end
+	function FX.pop(inst, from, secs)
+		local scale = inst:FindFirstChildOfClass("UIScale") or make("UIScale", {}, inst)
+		scale.Scale = from or 0.6
+		FX.tween(scale, secs or 0.35, { Scale = 1 }, Enum.EasingStyle.Back)
+		return scale
+	end
+	local function sequence(a, b)
+		return ColorSequence.new({
+			ColorSequenceKeypoint.new(0, a), ColorSequenceKeypoint.new(0.5, b), ColorSequenceKeypoint.new(1, a),
+		})
+	end
+	-- garis tepi dengan kilau yang berputar
+	function FX.spinStroke(uiStroke, a, b, secs)
+		uiStroke.Color = Color3.new(1, 1, 1)
+		local gradient = make("UIGradient", { Color = sequence(a, b) }, uiStroke)
+		FX.tween(gradient, secs or 3, { Rotation = 360 }, Enum.EasingStyle.Linear, nil, -1)
+	end
+	-- kilau yang menyapu teks atau bidang
+	function FX.shimmer(inst, a, b, secs)
+		local gradient = make("UIGradient", { Color = sequence(a, b), Offset = Vector2.new(-1, 0) }, inst)
+		FX.tween(gradient, secs or 2.2, { Offset = Vector2.new(1, 0) }, Enum.EasingStyle.Linear, nil, -1)
+	end
+	-- cincin yang berdenyut keluar dari sebuah lingkaran
+	function FX.halo(parent, color, radius, secs, grow)
+		local ring = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1, BorderSizePixel = 0,
+		}, parent)
+		corner(ring, radius)
+		local line = stroke(ring, color, 2)
+		FX.tween(ring, secs or 1.5, { Size = UDim2.fromScale(grow or 1.45, grow or 1.45) }, Enum.EasingStyle.Quad, nil, -1)
+		FX.tween(line, secs or 1.5, { Transparency = 1 }, Enum.EasingStyle.Quad, nil, -1)
+	end
+	-- efek sorot, tekan, dan riak. Lapisan terpisah, jadi warna asli tombol tidak pernah ditimpa.
+	function FX.interactive(btn, radius)
+		btn.AutoButtonColor = false
+		btn.ClipsDescendants = true
+		local sheen = make("Frame", {
+			Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1,
+			BorderSizePixel = 0, ZIndex = 8,
+		}, btn)
+		corner(sheen, radius or 8)
+		local function glow(value) FX.tween(sheen, 0.18, { BackgroundTransparency = value }) end
+		btn.MouseEnter:Connect(function() glow(0.9) end)
+		btn.MouseLeave:Connect(function() glow(1) end)
+		btn.InputBegan:Connect(function(input)
+			local kind = input.UserInputType
+			if kind ~= Enum.UserInputType.Touch and kind ~= Enum.UserInputType.MouseButton1 then return end
+			glow(0.86)
+			pcall(function()
+				local at = input.Position
+				local ripple = make("Frame", {
+					AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0), ZIndex = 9,
+					Position = UDim2.fromOffset(at.X - btn.AbsolutePosition.X, at.Y - btn.AbsolutePosition.Y),
+					BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.65, BorderSizePixel = 0,
+				}, btn)
+				corner(ripple, 200)
+				local reach = math.max(btn.AbsoluteSize.X, 40) * 1.6
+				FX.tween(ripple, 0.45, { Size = UDim2.fromOffset(reach, reach), BackgroundTransparency = 1 })
+				task.spawn(function() task.wait(0.5); ripple:Destroy() end)
+			end)
+		end)
+		btn.InputEnded:Connect(function(input)
+			local kind = input.UserInputType
+			if kind == Enum.UserInputType.Touch or kind == Enum.UserInputType.MouseButton1 then glow(1) end
+		end)
+	end
+end
+UI.tween = FX.tween
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "JestHubGui"
 gui.ResetOnSpawn = false
@@ -329,36 +419,41 @@ local function label(parent, props)
 	return make("TextLabel", base, parent)
 end
 local function button(parent, text, size, kind)
-	local bg, fg = Theme.yellow, Theme.text
-	if kind == "soft" then bg = Theme.yellowSoft
-	elseif kind == "plain" then bg = Theme.white
+	local bg, fg = Theme.yellow, Theme.onAccent
+	if kind == "soft" then bg, fg = Theme.yellowSoft, Theme.text
+	elseif kind == "plain" then bg, fg = Theme.white, Theme.text
 	elseif kind == "danger" then bg, fg = Theme.dangerSoft, Theme.danger end
 	local b = make("TextButton", {
 		Size = size, BackgroundColor3 = bg, TextColor3 = fg, Text = text, TextSize = 13, Font = Enum.Font.GothamBold,
-		BorderSizePixel = 0, TextWrapped = true, AutoButtonColor = true,
+		BorderSizePixel = 0, TextWrapped = true,
 	}, parent)
 	corner(b, 8)
 	if kind == "plain" or kind == "soft" then stroke(b) end
+	FX.interactive(b, 8)
 	return b
 end
 UI.label, UI.rawButton = label, button
 
 -- ----- jendela utama -----
 local window = make("Frame", {
-	Size = UDim2.fromOffset(320, 330), Position = UDim2.fromOffset(8, 56), BackgroundColor3 = Theme.cream,
+	Size = UDim2.fromOffset(320, 330), Position = UDim2.fromOffset(8, 56), BackgroundColor3 = Theme.bg,
 	BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 20,
 }, gui)
 corner(window, 14)
-stroke(window, Theme.yellowDeep, 2)
+FX.spinStroke(stroke(window, Theme.yellowDeep, 2), Color3.fromRGB(120, 82, 8), Color3.fromRGB(255, 226, 130), 4)
+local windowScale = make("UIScale", { Scale = 1 }, window)
 
 local header = make("Frame", {
-	Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = Theme.yellow, BorderSizePixel = 0, Active = true,
+	Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = Theme.headerBg, BorderSizePixel = 0, Active = true,
 }, window)
 corner(header, 14)
-make("Frame", { Position = UDim2.new(0, 0, 1, -14), Size = UDim2.new(1, 0, 0, 14), BackgroundColor3 = Theme.yellow, BorderSizePixel = 0 }, header)
+make("Frame", { Position = UDim2.new(0, 0, 1, -14), Size = UDim2.new(1, 0, 0, 14), BackgroundColor3 = Theme.headerBg, BorderSizePixel = 0 }, header)
+FX.shimmer(make("Frame", {
+	Position = UDim2.new(0, 0, 1, -2), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+}, header), Color3.fromRGB(80, 56, 8), Color3.fromRGB(255, 220, 110), 2.4)
 local logo = label(header, {
 	Position = UDim2.fromOffset(10, 8), Size = UDim2.fromOffset(30, 30), Text = "🎣", TextSize = 18,
-	BackgroundTransparency = 0, BackgroundColor3 = Theme.white, TextXAlignment = Enum.TextXAlignment.Center,
+	BackgroundTransparency = 0, BackgroundColor3 = Theme.cream, TextXAlignment = Enum.TextXAlignment.Center,
 })
 corner(logo, 15)
 logo.ClipsDescendants = false -- badge logo di bawah ini sengaja menjorok sedikit keluar lingkaran
@@ -395,17 +490,17 @@ end
 -- berfungsi sama persis (ikonnya masih berganti 🎣/🧭/👤 sesuai tab aktif).
 local logoChip = make("ImageLabel", {
 	Position = UDim2.fromOffset(18, 18), Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0, 0),
-	BackgroundColor3 = Theme.white, Image = "", ScaleType = Enum.ScaleType.Fit, ZIndex = 2,
+	BackgroundColor3 = Theme.headerBg, Image = "", ScaleType = Enum.ScaleType.Fit, ZIndex = 2,
 }, logo)
 corner(logoChip, 8)
 stroke(logoChip, Theme.yellowDeep, 1)
 loadRemoteImage(logoChip, LOGO_URL)
-label(header, {
-	Position = UDim2.fromOffset(48, 6), Size = UDim2.new(1, -100, 0, 18), Text = BRAND.title, TextSize = 14,
-	Font = Enum.Font.GothamBlack, TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false,
-})
+FX.shimmer(label(header, {
+	Position = UDim2.fromOffset(48, 6), Size = UDim2.new(1, -154, 0, 18), Text = BRAND.title, TextSize = 14,
+	Font = Enum.Font.GothamBlack, TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false, TextColor3 = Theme.snow,
+}), Theme.yellow, Theme.snow, 2.8)
 local badge = label(header, {
-	Position = UDim2.fromOffset(48, 24), Size = UDim2.new(1, -100, 0, 15), Text = BRAND.subtitle, TextSize = 11,
+	Position = UDim2.fromOffset(48, 24), Size = UDim2.new(1, -154, 0, 15), Text = BRAND.subtitle, TextSize = 11, TextColor3 = Theme.textMuted,
 	TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false,
 })
 local function headerButton(text, fromRight, bg, fg)
@@ -414,11 +509,12 @@ local function headerButton(text, fromRight, bg, fg)
 		TextColor3 = fg, Text = text, TextSize = 14, Font = Enum.Font.GothamBold, BorderSizePixel = 0,
 	}, header)
 	corner(b, 8)
+	FX.interactive(b, 8)
 	return b
 end
-local minBtn = headerButton("—", 100, Theme.white, Theme.text)
-local maxBtn = headerButton("□", 68, Theme.white, Theme.text)
-local closeBtn = headerButton("X", 36, Theme.danger, Theme.white)
+local minBtn = headerButton("—", 100, Theme.cream, Theme.text)
+local maxBtn = headerButton("□", 68, Theme.cream, Theme.text)
+local closeBtn = headerButton("X", 36, Theme.danger, Theme.snow)
 
 local tabBar = make("Frame", {
 	Position = UDim2.fromOffset(8, 52), Size = UDim2.new(1, -16, 0, 32), BackgroundColor3 = Theme.white, BorderSizePixel = 0,
@@ -426,13 +522,21 @@ local tabBar = make("Frame", {
 corner(tabBar, 10)
 stroke(tabBar)
 padding(tabBar, 3, 3)
+local TAB_TOTAL = 4
+local tabIndicator = make("Frame", {
+	Position = UDim2.new(0, 1, 0, 0), Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundColor3 = Color3.new(1, 1, 1),
+	BorderSizePixel = 0, ZIndex = 1,
+}, tabBar)
+corner(tabIndicator, 8)
+make("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(255, 222, 96), Color3.fromRGB(240, 168, 20)), Rotation = 90 }, tabIndicator)
 
 local bubble = make("TextButton", {
-	Size = UDim2.fromOffset(50, 50), Position = UDim2.fromOffset(8, 56), BackgroundColor3 = Theme.yellow, Text = "🎣",
+	Size = UDim2.fromOffset(50, 50), Position = UDim2.fromOffset(8, 56), BackgroundColor3 = Theme.headerBg, Text = "🎣",
 	TextSize = 24, Font = Enum.Font.GothamBold, TextColor3 = Theme.text, BorderSizePixel = 0, Visible = false, ZIndex = 30,
 }, gui)
 corner(bubble, 25)
-stroke(bubble, Theme.white, 3)
+FX.spinStroke(stroke(bubble, Theme.yellow, 3), Color3.fromRGB(140, 96, 8), Color3.fromRGB(255, 236, 160), 2.2)
+FX.halo(bubble, Theme.yellow, 25, 1.7)
 local bubbleLogo = make("ImageLabel", {
 	Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit, ZIndex = 31,
 }, bubble)
@@ -440,47 +544,77 @@ corner(bubbleLogo, 25)
 loadRemoteImage(bubbleLogo, LOGO_URL)
 
 local pages, activePage, tabCount = {}, nil, 0
-local maximized, restorePos = false, nil
+local maximized, restorePos, pendingPos = false, nil, nil
+local userW, userH, resizing = nil, nil, false -- ukuran pilihan pengguna dari pegangan resize
+local goalKey, animUntil = "", 0
+local resizeGrip -- dibuat di bawah
 local function applyWindow()
 	local vw, vh = viewport()
-	local w, h
+	local w, h, pos
 	if maximized then
 		w, h = math.min(470, vw - 16), vh - 52
-		window.Position = UDim2.fromOffset(math.max(0, (vw - w) / 2), 44)
+		pos = UDim2.fromOffset(math.max(0, (vw - w) / 2), 44)
 	else
-		w = math.min(320, vw - 16)
-		local content = activePage and activePage.layout.AbsoluteContentSize.Y or 200
-		h = math.min(content + 106, vh - 70)
+		w = math.min(userW or 320, vw - 16)
+		if userH then
+			h = math.min(userH, vh - 60)
+		elseif math.abs(windowScale.Scale - 1) < 0.001 or not activePage then
+			local content = activePage and activePage.layout.AbsoluteContentSize.Y or 200
+			h = math.min(content + 120, vh - 70)
+		else
+			return -- sedang dianimasikan: AbsoluteContentSize ikut terskala, jangan dipakai
+		end
 	end
-	window.Size = UDim2.fromOffset(w, math.max(h, 170))
+	h = math.max(h, 170)
+	local goal = { Size = UDim2.fromOffset(w, h), Position = pos or pendingPos }
+	pendingPos = nil
+	local key = ("%d,%d,%s"):format(w, h, tostring(maximized))
+	if resizing then
+		goalKey, window.Size = key, goal.Size
+	elseif key ~= goalKey then
+		goalKey, animUntil = key, os.clock() + 0.32
+		FX.tween(window, 0.3, goal)
+	elseif os.clock() >= animUntil then
+		window.Size = goal.Size
+		if goal.Position then window.Position = goal.Position end
+	end
 end
 
 local function selectPage(page)
+	local previous = activePage
 	activePage = page
-	for _, p in ipairs(pages) do
+	for index, p in ipairs(pages) do
 		local on = p == page
 		p.frame.Visible = on
-		p.tab.BackgroundColor3 = on and Theme.yellow or Theme.white
-		p.tab.TextColor3 = on and Theme.text or Theme.textMuted
+		FX.tween(p.tab, 0.2, { TextColor3 = on and Theme.onAccent or Theme.textMuted })
+		if on then
+			FX.tween(tabIndicator, 0.32, { Position = UDim2.new((index - 1) / TAB_TOTAL, 1, 0, 0) }, Enum.EasingStyle.Back)
+		end
+	end
+	if previous and previous ~= page then
+		local direction = (page.index > previous.index) and 1 or -1
+		page.frame.Position = UDim2.fromOffset(46 * direction, 90)
+		FX.tween(page.frame, 0.34, { Position = UDim2.fromOffset(0, 90) })
+		FX.pop(logo, 0.5)
 	end
 	logo.Text = page.icon
 	applyWindow()
 end
 
-local TAB_TOTAL = 4
 function UI.page(icon, name)
 	tabCount += 1
 	local tab = make("TextButton", {
 		-- posisi tetap per tab (tanpa UIListLayout) dan teks mengecil bila tidak muat
 		Position = UDim2.new((tabCount - 1) / TAB_TOTAL, 1, 0, 0), TextScaled = true,
-		Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundColor3 = Theme.white, Text = icon .. " " .. name, TextSize = 11,
+		Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundTransparency = 1, Text = icon .. " " .. name, TextSize = 11, ZIndex = 2,
 		Font = Enum.Font.GothamBold, TextColor3 = Theme.textMuted, BorderSizePixel = 0, LayoutOrder = tabCount,
 	}, tabBar)
 	corner(tab, 8)
 	make("UITextSizeConstraint", { MaxTextSize = 11, MinTextSize = 7 }, tab)
 	padding(tab, 2, 0)
+	FX.interactive(tab, 8)
 	local frame = make("ScrollingFrame", {
-		Position = UDim2.fromOffset(0, 90), Size = UDim2.new(1, 0, 1, -96), BackgroundTransparency = 1, BorderSizePixel = 0,
+		Position = UDim2.fromOffset(0, 90), Size = UDim2.new(1, 0, 1, -110), BackgroundTransparency = 1, BorderSizePixel = 0,
 		ScrollBarThickness = 4, ScrollBarImageColor3 = Theme.yellowDeep, AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		CanvasSize = UDim2.new(), Visible = false,
 	}, window)
@@ -488,7 +622,7 @@ function UI.page(icon, name)
 	local layout = make("UIListLayout", {
 		Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center,
 	}, frame)
-	local page = { frame = frame, layout = layout, tab = tab, icon = icon, order = 0 }
+	local page = { frame = frame, layout = layout, tab = tab, icon = icon, order = 0, index = tabCount }
 	pages[#pages + 1] = page
 	hubConnect(tab.Activated, function() selectPage(page) end)
 	hubConnect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), function() pcall(applyWindow) end)
@@ -525,8 +659,6 @@ function UI.button(card, text, kind, onTap)
 	return b
 end
 
-local TweenService
-pcall(function() TweenService = game:GetService("TweenService") end)
 -- sakelar geser; mengembalikan fungsi refresh yang membaca keadaan asli lewat get()
 function UI.toggle(card, text, get, onTap)
 	local row = UI.place(card, make("TextButton", {
@@ -538,8 +670,9 @@ function UI.toggle(card, text, get, onTap)
 		Position = UDim2.new(1, -52, 0.5, -11), Size = UDim2.fromOffset(44, 22), BackgroundColor3 = Theme.off, BorderSizePixel = 0,
 	}, row)
 	corner(track, 11)
+	FX.interactive(row, 8)
 	local knob = make("Frame", {
-		Position = UDim2.fromOffset(2, 2), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Theme.white, BorderSizePixel = 0,
+		Position = UDim2.fromOffset(2, 2), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Theme.snow, BorderSizePixel = 0,
 	}, track)
 	corner(knob, 9)
 	local shown
@@ -548,13 +681,16 @@ function UI.toggle(card, text, get, onTap)
 		if on == shown then return end
 		local first = shown == nil
 		shown = on
-		track.BackgroundColor3 = on and Theme.yellow or Theme.off
-		row.BackgroundColor3 = on and Theme.yellowSoft or Theme.cream
+		local trackColor = on and Theme.yellow or Theme.off
+		local rowColor = on and Theme.yellowSoft or Theme.cream
 		local goal = UDim2.fromOffset(on and 24 or 2, 2)
-		local tweened = not first and TweenService and pcall(function()
-			TweenService:Create(knob, TweenInfo.new(0.15), { Position = goal }):Play()
-		end)
-		if not tweened then knob.Position = goal end
+		if first then
+			track.BackgroundColor3, row.BackgroundColor3, knob.Position = trackColor, rowColor, goal
+		else
+			FX.tween(track, 0.22, { BackgroundColor3 = trackColor })
+			FX.tween(row, 0.22, { BackgroundColor3 = rowColor })
+			FX.tween(knob, 0.28, { Position = goal }, Enum.EasingStyle.Back)
+		end
 	end
 	refresh()
 	hubConnect(row.Activated, function()
@@ -589,24 +725,138 @@ function UI.setBadge(text)
 end
 UI.connect = hubConnect
 
+local switching = false -- mencegah ketukan ganda saat animasi berjalan
 hubConnect(minBtn.Activated, function()
+	if switching then return end
+	switching = true
 	bubble.Position = window.Position
-	window.Visible, bubble.Visible = false, true
+	FX.tween(windowScale, 0.22, { Scale = 0.12 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+	task.spawn(function()
+		task.wait(0.22)
+		window.Visible, bubble.Visible = false, true
+		windowScale.Scale = 1
+		FX.pop(bubble, 0.2, 0.4)
+		switching = false
+	end)
 end)
 hubConnect(maxBtn.Activated, function()
 	maximized = not maximized
 	if maximized then restorePos = window.Position
-	elseif restorePos then window.Position = restorePos end
+	else pendingPos = restorePos end
 	maxBtn.Text = maximized and "❐" or "□"
+	resizeGrip.Visible = not maximized
 	applyWindow()
 end)
-hubConnect(closeBtn.Activated, function() env.JestHubCleanup() end)
+hubConnect(closeBtn.Activated, function()
+	if switching then return end
+	switching = true
+	FX.tween(windowScale, 0.2, { Scale = 0 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+	task.spawn(function()
+		task.wait(0.2)
+		env.JestHubCleanup()
+	end)
+end)
 makeDraggable(header, window)
 makeDraggable(bubble, bubble, function()
+	if switching then return end
 	if not maximized then window.Position = bubble.Position end
 	window.Visible, bubble.Visible = true, false
+	FX.pop(window, 0.15, 0.36)
 	applyWindow()
 end)
+
+-- pegangan resize di pojok kanan bawah: geser untuk ubah ukuran, ketuk untuk kembali otomatis
+resizeGrip = make("TextButton", {
+	AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -2, 1, -1), Size = UDim2.fromOffset(34, 19),
+	BackgroundColor3 = Theme.cream, Text = "◢", TextSize = 12, Font = Enum.Font.GothamBold,
+	TextColor3 = Theme.yellow, BorderSizePixel = 0, ZIndex = 25,
+}, window)
+corner(resizeGrip, 9)
+FX.interactive(resizeGrip, 9)
+do
+	local dragInput, dragStart, startW, startH, moved
+	hubConnect(resizeGrip.InputBegan, function(input)
+		local t = input.UserInputType
+		if not maximized and (t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1) then
+			dragInput, dragStart, moved = input, input.Position, false
+			startW, startH = window.Size.X.Offset, window.Size.Y.Offset
+		end
+	end)
+	hubConnect(UIS.InputChanged, function(input)
+		if not dragInput then return end
+		local mouse = dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			and input.UserInputType == Enum.UserInputType.MouseMovement
+		if input ~= dragInput and not mouse then return end
+		local d = input.Position - dragStart
+		if math.abs(d.X) + math.abs(d.Y) > 6 then moved = true end
+		if not moved then return end
+		local vw, vh = viewport()
+		userW = math.clamp(startW + d.X, 270, math.max(270, math.min(560, vw - 16)))
+		userH = math.clamp(startH + d.Y, 170, math.max(170, vh - 60))
+		resizing = true
+		applyWindow()
+	end)
+	hubConnect(UIS.InputEnded, function(input)
+		if dragInput and (input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+			dragInput, resizing = nil, false
+			if not moved then
+				userW, userH = nil, nil
+				applyWindow()
+			end
+		end
+	end)
+end
+
+-- layar pembuka, lalu jendela muncul
+do
+	window.Visible = false
+	local splash = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.45), Size = UDim2.fromOffset(230, 150),
+		BackgroundColor3 = Theme.bg, BorderSizePixel = 0, ZIndex = 50,
+	}, gui)
+	corner(splash, 18)
+	FX.spinStroke(stroke(splash, Theme.yellow, 2), Color3.fromRGB(110, 74, 6), Color3.fromRGB(255, 232, 140), 1.6)
+	local splashScale = FX.pop(splash, 0.4, 0.45)
+	local ring = make("TextLabel", {
+		AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 16), Size = UDim2.fromOffset(58, 58),
+		BackgroundColor3 = Theme.headerBg, Text = "JH", TextSize = 18, Font = Enum.Font.GothamBlack,
+		TextColor3 = Theme.yellow, BorderSizePixel = 0,
+	}, splash)
+	corner(ring, 29)
+	FX.halo(ring, Theme.yellow, 29, 1.1)
+	local picture = make("ImageLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit, ZIndex = 2,
+	}, ring)
+	corner(picture, 29)
+	loadRemoteImage(picture, LOGO_URL)
+	FX.shimmer(label(splash, {
+		Position = UDim2.fromOffset(0, 82), Size = UDim2.new(1, 0, 0, 22), Text = BRAND.title, TextSize = 20,
+		Font = Enum.Font.GothamBlack, TextColor3 = Theme.snow, TextXAlignment = Enum.TextXAlignment.Center,
+	}), Theme.yellow, Theme.snow, 1.3)
+	label(splash, {
+		Position = UDim2.fromOffset(0, 105), Size = UDim2.new(1, 0, 0, 14), Text = "Role: " .. string.upper(Role.tier),
+		TextSize = 11, TextColor3 = Theme.textMuted, TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	local track = make("Frame", {
+		Position = UDim2.new(0, 28, 1, -20), Size = UDim2.new(1, -56, 0, 5), BackgroundColor3 = Theme.cream, BorderSizePixel = 0,
+	}, splash)
+	corner(track, 3)
+	local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.yellow, BorderSizePixel = 0 }, track)
+	corner(fill, 3)
+	FX.tween(fill, 1.2, { Size = UDim2.fromScale(1, 1) }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+	task.spawn(function()
+		task.wait(1.35)
+		FX.tween(splashScale, 0.22, { Scale = 0 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+		task.wait(0.22)
+		splash:Destroy()
+		if UI.alive then
+			window.Visible = true
+			FX.pop(window, 0.6, 0.45)
+			applyWindow()
+		end
+	end)
+end
 
 local fishPage = UI.page("🎣", "Mancing")
 local mazePage = UI.page("🧭", "Labirin")
@@ -1697,7 +1947,7 @@ local function refreshBag()
 	countLabel.TextColor3 = full and Theme.danger or Theme.text
 	percentPill.Text = full and "PENUH" or (math.floor(ratio * 100) .. "%")
 	percentPill.BackgroundColor3 = full and Theme.dangerSoft or Theme.yellowSoft
-	fill.Size = UDim2.fromScale(ratio, 1)
+	UI.tween(fill, 0.45, { Size = UDim2.fromScale(ratio, 1) })
 	fill.BackgroundColor3 = full and Theme.danger or Theme.yellow
 	marker.Position = UDim2.fromScale(target / max, 0.5)
 	marker.Visible = S.sellOn
@@ -1714,7 +1964,7 @@ local function refreshBag()
 		local n = st.rarity[name] or 0
 		ui.row.Visible = n > 0
 		ui.value.Text = tostring(n)
-		ui.bar.Size = UDim2.fromScale(st.slots > 0 and n / st.slots or 0, 1)
+		UI.tween(ui.bar, 0.45, { Size = UDim2.fromScale(st.slots > 0 and n / st.slots or 0, 1) })
 	end
 	emptyLabel.Parent.Visible = st.slots == 0
 	S.counts = st.rarity
@@ -1765,6 +2015,7 @@ function refreshRarity()
 		if b then
 			b.Text = (on and "  ☑  " or "  ☐  ") .. r.name .. "  (" .. (S.counts and S.counts[r.name] or 0) .. ")"
 			b.BackgroundColor3 = on and Theme.yellow or Theme.white
+			b.TextColor3 = on and Theme.onAccent or Theme.text
 		end
 	end
 	local label = #picked == 0 and "belum dipilih" or (#picked <= 2 and table.concat(picked, ", ") or (#picked .. " dipilih"))
@@ -2348,7 +2599,7 @@ UI.stroke(mapBox, Theme.yellowDeep, 2)
 local mapHead = make("TextLabel", {
 	Position = UDim2.fromOffset(MAP_PAD, 3), Size = UDim2.new(1, -MAP_PAD * 2, 0, MAP_HEAD - 6),
 	BackgroundColor3 = Theme.yellow, BorderSizePixel = 0, Text = "🧭 PETA LABIRIN", TextSize = 11,
-	Font = Enum.Font.GothamBlack, TextColor3 = Theme.text, Active = true,
+	Font = Enum.Font.GothamBlack, TextColor3 = Theme.onAccent, Active = true,
 }, mapBox)
 UI.corner(mapHead, 7)
 local holder = make("Frame", {
@@ -2379,7 +2630,7 @@ local layerChase, layerPlayers = layer(3), layer(7)
 local playerMark = make("TextLabel", {
 	Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1,
 	Text = "▲", TextSize = 18, Font = Enum.Font.GothamBold, TextColor3 = Theme.mapPlayer,
-	TextStrokeColor3 = Theme.white, TextStrokeTransparency = 0, ZIndex = 10,
+	TextStrokeColor3 = Theme.snow, TextStrokeTransparency = 0, ZIndex = 10,
 }, world)
 
 local function rect(parent, cx, cz, sx, sz, color, transp)
@@ -2395,7 +2646,7 @@ local function pip(parent, cx, cz, px, color, round)
 		Size = UDim2.fromOffset(px, px), BackgroundColor3 = color, BorderSizePixel = 0,
 	}, parent)
 	make("UICorner", { CornerRadius = round and UDim.new(1, 0) or UDim.new(0, 2) }, f)
-	make("UIStroke", { Color = Theme.text, Thickness = 1 }, f) -- agar warna terang tetap terlihat di peta putih
+	make("UIStroke", { Color = Theme.onAccent, Thickness = 1 }, f) -- agar warna terang tetap terlihat di peta putih
 	return f
 end
 local function clearLayer(l) for _, c in ipairs(l:GetChildren()) do c:Destroy() end end
@@ -2995,6 +3246,9 @@ local function setNav(on)
 	mapBox.Visible = on and opt.minimap
 end
 mapBox.Visible = false
+UI.connect(mapBox:GetPropertyChangedSignal("Visible"), function()
+	if mapBox.Visible then UI.fx.pop(mapBox, 0.5, 0.4) end
+end)
 
 local navCard = UI.card(page, "NAVIGASI")
 addToggle(navCard, "Navigasi Labirin", "nav", setNav)
@@ -4191,31 +4445,114 @@ local function teleportTo(userId)
 	ch:PivotTo(goal)
 end
 
+-- hiasan khusus Owner: aura, cincin berlawanan arah, bintang mengorbit, mahkota, dan teks berkilau.
+-- Bagian di luar lingkaran logo adalah saudara tombol (bukan anaknya) agar aura bisa berada di belakang logo,
+-- jadi masing-masing diberi gerak melayang yang sama dengan tombol.
+local GOLD, PINK, VIOLET = Color3.fromRGB(255, 214, 84), Color3.fromRGB(255, 58, 118), Color3.fromRGB(152, 86, 255)
+local function floating(inst, y)
+	inst.Position = UDim2.new(0.5, 0, 0, y)
+	UI.fx.tween(inst, 1.1, { Position = UDim2.new(0.5, 0, 0, y + 10) }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+end
+local function circle(parent, y, size, zindex)
+	local f = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1,
+		BorderSizePixel = 0, ZIndex = zindex,
+	}, parent)
+	corner(f, size)
+	floating(f, y)
+	return f
+end
+local function ownerEffects(bb, btn, ringLine, text, size, top)
+	local center = top + size // 2
+
+	local aura = circle(bb, center, size + 22, 1)
+	aura.BackgroundColor3, aura.BackgroundTransparency = VIOLET, 0.55
+	UI.fx.pop(aura, 0.2, 0.7)
+	UI.fx.tween(aura, 0.9, { Size = UDim2.fromOffset(size + 36, size + 36), BackgroundTransparency = 0.88,
+		BackgroundColor3 = PINK }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+
+	-- cincin logo: emas, merah muda, ungu yang berputar
+	ringLine.Color = Color3.new(1, 1, 1)
+	local colors = make("UIGradient", { Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, GOLD), ColorSequenceKeypoint.new(0.33, PINK),
+		ColorSequenceKeypoint.new(0.66, VIOLET), ColorSequenceKeypoint.new(1, GOLD),
+	}) }, ringLine)
+	UI.fx.tween(colors, 1.4, { Rotation = 360 }, Enum.EasingStyle.Linear, nil, -1)
+
+	-- cincin luar berupa dua busur komet yang berputar ke arah sebaliknya
+	local comet = stroke(circle(bb, center, size + 18, 3), Color3.new(1, 1, 1), 2)
+	local arc = make("UIGradient", {
+		Color = ColorSequence.new(GOLD, PINK),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(0.45, 1),
+			NumberSequenceKeypoint.new(0.55, 1), NumberSequenceKeypoint.new(1, 0),
+		}),
+	}, comet)
+	UI.fx.tween(arc, 1.9, { Rotation = -360 }, Enum.EasingStyle.Linear, nil, -1)
+
+	-- empat bintang mengorbit sambil berkelip
+	local orbit = circle(bb, center, size + 34, 4)
+	for i, at in ipairs({ { 0.5, 0 }, { 1, 0.5 }, { 0.5, 1 }, { 0, 0.5 } }) do
+		local big = i % 2 == 1
+		local star = make("TextLabel", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(at[1], at[2]), Size = UDim2.fromOffset(18, 18),
+			BackgroundTransparency = 1, Text = "✦", TextSize = big and 17 or 12, Font = Enum.Font.GothamBold,
+			TextColor3 = big and GOLD or Color3.new(1, 1, 1), TextStrokeColor3 = PINK, TextStrokeTransparency = 0.3,
+		}, orbit)
+		UI.fx.tween(star, 0.35 + i * 0.12, { TextTransparency = 0.8, TextStrokeTransparency = 1 },
+			Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+	end
+	UI.fx.tween(orbit, 3.2, { Rotation = 360 }, Enum.EasingStyle.Linear, nil, -1)
+
+	local crown = make("TextLabel", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(34, 28), BackgroundTransparency = 1,
+		Text = "👑", TextSize = 25, Rotation = -14, ZIndex = 5,
+	}, bb)
+	floating(crown, top - 15)
+	UI.fx.tween(crown, 0.8, { Rotation = 14 }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+	UI.fx.pop(crown, 0.1, 0.8)
+
+	text.TextColor3 = Color3.new(1, 1, 1)
+	UI.fx.shimmer(text, GOLD, PINK, 1.5)
+
+	task.spawn(function() -- denyut kedua, bergantian dengan denyut pertama
+		task.wait(0.6)
+		if btn.Parent then UI.fx.halo(btn, VIOLET, size // 2, 1.2, 1.4) end
+	end)
+end
+
 local lastTeleport = 0
 local function makeTag(userId, tier)
 	local st = STYLE[tier]
+	local top = tier == "Owner" and 34 or 14 -- Owner butuh ruang untuk mahkota
+	local drop = tier == "Owner" and 12 or 0 -- jarak teks agar bintang tidak menabraknya
 	local bb = make("BillboardGui", {
-		Name = "JestTag", Size = UDim2.fromOffset(150, st.size + 34), AlwaysOnTop = true, Active = true,
+		Name = "JestTag", Size = UDim2.fromOffset(150, st.size + top + drop + 40), ZIndexBehavior = Enum.ZIndexBehavior.Sibling, AlwaysOnTop = true, Active = true,
 		LightInfluence = 0, MaxDistance = math.huge, ResetOnSpawn = false,
 		StudsOffsetWorldSpace = Vector3.new(0, 5, 0),
 	}, nil)
 	local btn = make("TextButton", {
-		AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 3), Size = UDim2.fromOffset(st.size, st.size),
+		AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, top), Size = UDim2.fromOffset(st.size, st.size), ZIndex = 2,
 		BackgroundColor3 = st.back, Text = "JH", TextSize = 14, Font = Enum.Font.GothamBlack, TextColor3 = st.ring,
 		BorderSizePixel = 0, Active = true,
 	}, bb)
 	corner(btn, st.size // 2)
-	stroke(btn, st.ring, st.thick)
+	local ringLine = stroke(btn, st.ring, st.thick)
+	if tier ~= "Owner" then UI.fx.spinStroke(ringLine, st.ring, Color3.new(1, 1, 1), 2.6) end
+	if tier ~= "Basic" then UI.fx.halo(btn, st.ring, st.size // 2, tier == "Owner" and 1.2 or 1.7, 1.4) end
+	UI.fx.tween(btn, 1.1, { Position = UDim2.new(0.5, 0, 0, top + 10) }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true) -- melayang naik turun
+	UI.fx.pop(btn, 0.1, 0.5)
 	local img = make("ImageLabel", {
 		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit,
 	}, btn)
 	corner(img, st.size // 2)
 	loadRemoteImage(img, LOGO_URL)
 	local text = make("TextLabel", {
-		Position = UDim2.fromOffset(0, st.size + 7), Size = UDim2.new(1, 0, 0, 27), BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, st.size + top + drop + 13), Size = UDim2.new(1, 0, 0, 27), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = st.ring, TextStrokeTransparency = 0,
 		TextStrokeColor3 = Color3.new(0, 0, 0), Text = st.text,
 	}, bb)
+	if tier == "Owner" then ownerEffects(bb, btn, ringLine, text, st.size, top) end
 	btn.Activated:Connect(function()
 		if os.clock() - lastTeleport < 1 then return end
 		lastTeleport = os.clock()
@@ -4430,9 +4767,11 @@ local function startProfile(UI, page)
 	local rolePill = make("TextLabel", {
 		Position = UDim2.fromOffset(0, 44), Size = UDim2.fromOffset(0, 22), AutomaticSize = Enum.AutomaticSize.X,
 		BackgroundColor3 = roleColor, Text = "  " .. roleText .. "  ", TextSize = 11, Font = Enum.Font.GothamBold,
-		TextColor3 = (Role.tier == "Owner") and Theme.white or Theme.text, BorderSizePixel = 0,
+		TextColor3 = (Role.tier == "Owner" or Role.tier == "Premium") and Theme.onAccent or Theme.text, BorderSizePixel = 0,
 	}, nameCol)
 	corner(rolePill, 11)
+	FX.pop(rolePill, 0.4, 0.6)
+	if Role.tier ~= "Basic" then FX.shimmer(rolePill, Color3.fromRGB(225, 225, 225), Color3.new(1, 1, 1), 1.8) end
 
 	-- ===== kartu akun: info lain + catatan whitelist + watermark =====
 	local card = UI.card(page, "AKUN")
