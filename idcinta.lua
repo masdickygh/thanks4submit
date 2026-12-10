@@ -27,6 +27,7 @@ if env.CipowHubCleanup then pcall(env.CipowHubCleanup) end -- nama lama, jaga ko
 if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
 if env.HuntCleanup then pcall(env.HuntCleanup) end
+if env.JestTagCleanup then pcall(env.JestTagCleanup) end
 if env.RitmadaHunt and env.RitmadaHunt.unload then pcall(env.RitmadaHunt.unload) end -- script Hunting terpisah versi lama
 
 -- ===================================================================
@@ -47,6 +48,9 @@ end
 local AUTHOR_WATERMARK = unveil({74,101,115,116,72,85,66})
 local LOGO_URL = unveil({104,116,116,112,115,58,47,47,114,97,119,46,103,105,116,104,117,98,117,115,101,114,99,111,110,116,101,110,116,46,99,111,109,47,109,97,115,100,105,99,107,121,103,104,47,109,97,115,100,105,99,107,121,103,104,46,103,105,116,104,117,98,46,105,111,47,114,101,102,115,47,104,101,97,100,115,47,109,97,105,110,47,112,114,111,111,102,47,108,111,103,111,115,97,121,97,46,112,110,103})
 local WHITELIST_URL = unveil({104,116,116,112,115,58,47,47,114,97,119,46,103,105,116,104,117,98,117,115,101,114,99,111,110,116,101,110,116,46,99,111,109,47,109,97,115,100,105,99,107,121,103,104,47,116,104,97,110,107,115,52,115,117,98,109,105,116,47,114,101,102,115,47,104,101,97,100,115,47,109,97,105,110,47,119,104,105,116,101,108,105,115,116,105,100,99,46,108,117,97})
+-- URL Firebase Realtime Database untuk tag sesama pengguna, contoh bentuk:
+-- "https://NAMA-PROJECT-default-rtdb.REGION.firebasedatabase.app". Kosong = fitur tag mati.
+local PRESENCE_URL = "https://nametagidcscript-default-rtdb.asia-southeast1.firebasedatabase.app"
 local BRAND = { title = "JestHUB", subtitle = "IndoCamp Hub" }
 
 -- ===================================================================
@@ -54,24 +58,27 @@ local BRAND = { title = "JestHUB", subtitle = "IndoCamp Hub" }
 -- jadi fitur yang terkunci untuk role Free tidak pernah sempat dibuat
 -- sama sekali (bukan cuma disembunyikan di tampilan).
 -- ===================================================================
-local Role = { tier = "Basic", ready = false, source = "default", error = nil, blocked = false }
+local Role = { tier = "Basic", ready = false, source = "default", blocked = false }
 do
-	local function httpGet(url)
-		local fn = (syn and syn.request) or (http and http.request) or request or http_request
-			or (fluxus and fluxus.request) or (krnl and krnl.request)
-		if fn then
-			local ok, res = pcall(fn, { Url = url, Method = "GET" })
-			if ok and res and res.Body and (res.StatusCode == nil or res.StatusCode == 200) then
-				return res.Body
-			end
-			return nil, ok and ("status " .. tostring(res and res.StatusCode)) or tostring(res)
-		end
-		if game.HttpGet then
-			local ok, body = pcall(function() return game:HttpGet(url, true) end)
-			if ok then return body end
-			return nil, tostring(body)
-		end
-		return nil, "tidak ada fungsi http yang dikenali di executor ini"
+	local requestFn = (syn and syn.request) or (http and http.request) or request or http_request
+		or (fluxus and fluxus.request) or (krnl and krnl.request)
+	local function viaRequest(url, headers)
+		local ok, res = pcall(requestFn, { Url = url, Method = "GET", Headers = headers })
+		if ok and res and res.Body and (res.StatusCode == nil or res.StatusCode == 200) then return res.Body end
+		return nil, ok and ("status " .. tostring(res and res.StatusCode)) or tostring(res)
+	end
+	local function viaHttpGet(url)
+		local ok, body = pcall(function() return game:HttpGet(url, true) end)
+		if ok then return body end
+		return nil, tostring(body)
+	end
+	-- file yang sama lewat host lain (API GitHub), kalau raw.githubusercontent.com macet di jaringan ini
+	local API_URL = (string.gsub(WHITELIST_URL, "^https://raw%.githubusercontent%.com/([^/]+)/([^/]+)/refs/heads/([^/]+)/(.+)$",
+		"https://api.github.com/repos/%1/%2/contents/%4?ref=%3"))
+	local SOURCES = { function() return viaHttpGet(WHITELIST_URL) end }
+	if requestFn then
+		table.insert(SOURCES, 1, function() return viaRequest(WHITELIST_URL) end)
+		table.insert(SOURCES, function() return viaRequest(API_URL, { Accept = "application/vnd.github.raw+json" }) end)
 	end
 	local function matches(list, name)
 		if type(list) ~= "table" then return false end
@@ -82,41 +89,81 @@ do
 		return false
 	end
 
-	local DEADLINE = 8 -- detik; lewat ini GUI tetap dibangun sebagai Basic (gagal aman kalau whitelist tidak terjangkau)
-	local done, body, err = false, nil, nil
-	task.spawn(function()
-		body, err = httpGet(WHITELIST_URL)
-		done = true
-	end)
-	local t0 = os.clock()
-	while not done and os.clock() - t0 < DEADLINE do task.wait(0.1) end
-
-	if not done then
-		Role.error = ("timeout %ds saat mengambil whitelist"):format(DEADLINE)
-	elseif not body then
-		Role.error = err or "whitelist kosong/tidak terjangkau"
-	else
-		local loader = loadstring or load
-		local chunk, loadErr = loader(body)
-		if not chunk then
-			Role.error = "whitelist gagal di-parse: " .. tostring(loadErr)
-		else
-			local ok, list = pcall(chunk)
-			if not ok or type(list) ~= "table" then
-				Role.error = "format whitelist tidak sesuai (harus return table Owner/Premium/Basic)"
-			else
-				if matches(list.Owner, lp.Name) then Role.tier = "Owner"
-				elseif matches(list.Premium, lp.Name) then Role.tier = "Premium"
-				elseif matches(list.Basic, lp.Name) then Role.tier = "Basic"
-				else
-					Role.tier, Role.blocked = "Blocked", true
-				end
-				Role.ready, Role.source = true, "remote"
+	local function parse(body)
+		local chunk, loadErr = (loadstring or load)(body)
+		if not chunk then return nil, "whitelist gagal di-parse: " .. tostring(loadErr) end
+		local ok, list = pcall(chunk)
+		if not ok or type(list) ~= "table" then
+			return nil, "format whitelist tidak sesuai (harus return table Owner/Premium/Basic)"
+		end
+		return list
+	end
+	local function tierIn(list, name)
+		if matches(list.Owner, name) then return "Owner" end
+		if matches(list.Premium, name) then return "Premium" end
+		if matches(list.Basic, name) then return "Basic" end
+		return nil
+	end
+	local STAGGER, ROUND = 3, 20 -- jalur berikutnya dimulai tiap 3 dtk; satu putaran paling lama 20 dtk
+	local function fetchList()
+		local list, lastError, pending, nextSource, nextAt = nil, nil, 0, 1, 0
+		local started = os.clock()
+		repeat
+			if SOURCES[nextSource] and (pending == 0 or os.clock() >= nextAt) then
+				local source = SOURCES[nextSource]
+				nextSource, nextAt, pending = nextSource + 1, os.clock() + STAGGER, pending + 1
+				task.spawn(function()
+					local body, err = source()
+					if body then
+						local parsed, parseError = parse(body)
+						list, lastError = list or parsed, parseError or lastError
+					else
+						lastError = err
+					end
+					pending -= 1
+				end)
 			end
+			if not list then task.wait(0.1) end
+		until list or (not SOURCES[nextSource] and pending == 0) or os.clock() - started >= ROUND
+		return list, lastError or "tidak ada balasan"
+	end
+
+	local function notify(text)
+		pcall(function()
+			game:GetService("StarterGui"):SetCore("SendNotification", { Title = "JestHUB", Text = text, Duration = 8 })
+		end)
+	end
+	-- Tanpa whitelist tidak ada role: dicoba terus sampai terbaca. Execute ulang membatalkan penantian lama.
+	local token = {}
+	env.JestHubBoot = token
+	local list, err
+	task.spawn(function()
+		task.wait(5)
+		if not list and env.JestHubBoot == token then notify("Masih memeriksa whitelist...") end
+	end)
+	while not list do
+		list, err = fetchList()
+		if env.JestHubBoot ~= token then return end
+		if not list then
+			notify("Whitelist gagal: " .. string.sub(err, 1, 80) .. ". Mencoba lagi...")
+			task.wait(3)
+			if env.JestHubBoot ~= token then return end
 		end
 	end
-	if Role.error then
-		warn("[JestHub] " .. Role.error .. " -> lanjut dengan role Basic (gagal aman, whitelist tidak terbaca)")
+
+	local tier = tierIn(list, lp.Name)
+	if tier then Role.tier = tier else Role.tier, Role.blocked = "Blocked", true end
+	Role.ready, Role.source, Role.list = true, "remote", list
+	-- role pemain lain (untuk tag). nil = tidak terdaftar.
+	function Role.tierOf(name)
+		return tierIn(Role.list, name)
+	end
+	local refreshedAt = -1e9
+	function Role.refresh()
+		if os.clock() - refreshedAt < 15 then return end
+		refreshedAt = os.clock()
+		local fresh = fetchList()
+		if fresh then Role.list = fresh end
 	end
 	print("[JestHub] " .. AUTHOR_WATERMARK)
 	print(("[JestHub] role %s: %s (%s)"):format(lp.Name, Role.tier, Role.source))
@@ -379,7 +426,6 @@ local tabBar = make("Frame", {
 corner(tabBar, 10)
 stroke(tabBar)
 padding(tabBar, 3, 3)
-make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, tabBar)
 
 local bubble = make("TextButton", {
 	Size = UDim2.fromOffset(50, 50), Position = UDim2.fromOffset(8, 56), BackgroundColor3 = Theme.yellow, Text = "🎣",
@@ -425,10 +471,14 @@ local TAB_TOTAL = 4
 function UI.page(icon, name)
 	tabCount += 1
 	local tab = make("TextButton", {
+		-- posisi tetap per tab (tanpa UIListLayout) dan teks mengecil bila tidak muat
+		Position = UDim2.new((tabCount - 1) / TAB_TOTAL, 1, 0, 0), TextScaled = true,
 		Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundColor3 = Theme.white, Text = icon .. " " .. name, TextSize = 11,
 		Font = Enum.Font.GothamBold, TextColor3 = Theme.textMuted, BorderSizePixel = 0, LayoutOrder = tabCount,
 	}, tabBar)
 	corner(tab, 8)
+	make("UITextSizeConstraint", { MaxTextSize = 11, MinTextSize = 7 }, tab)
+	padding(tab, 2, 0)
 	local frame = make("ScrollingFrame", {
 		Position = UDim2.fromOffset(0, 90), Size = UDim2.new(1, 0, 1, -96), BackgroundTransparency = 1, BorderSizePixel = 0,
 		ScrollBarThickness = 4, ScrollBarImageColor3 = Theme.yellowDeep, AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -560,7 +610,7 @@ end)
 
 local fishPage = UI.page("🎣", "Mancing")
 local mazePage = UI.page("🧭", "Labirin")
-if Role.tier == "Basic" then
+if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
 	mazePage.tab.Text = "🔒 Labirin"
 	mazePage.tab.TextColor3 = Theme.textMuted
 end
@@ -1684,10 +1734,10 @@ safe("tas", refreshBag)
 local refreshRarity, refreshThr
 if Role.tier == "Basic" then
 	local lockCard = UI.card(page, "FAVORIT & JUAL TERKUNCI")
-	UI.label(lockCard, {
+	UI.place(lockCard, UI.label(nil, {
 		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
 		Text = "Auto Favorit dan Auto Jual khusus role Premium/Owner. Role kamu saat ini: Basic. Auto Pancing di atas tetap aktif penuh.",
-	})
+	}))
 	S.favOn, S.sellOn = false, false
 	refreshRarity = function() end
 	refreshThr = function() end
@@ -1871,17 +1921,29 @@ end
 
 -- ===================================================================
 -- FITUR LABIRIN
+-- Seed labirin sekarang memakai kunci rahasia server, jadi labirin TIDAK
+-- bisa dibuat ulang di klien. Peta dibangun dari sel yang dikirim server
+-- (paket "seen"), ditambah jejak jalan pemain.
 -- ===================================================================
 local function startMaze(UI, page)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 
 local lp = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
+
+-- ===== gerbang role: untuk selain Premium/Owner, modul Labirin TIDAK PERNAH dibangun =====
+if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+	local lockCard = UI.card(page, "LABIRIN TERKUNCI")
+	UI.place(lockCard, UI.label(nil, {
+		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
+		Text = "Fitur Labirin khusus role Premium/Owner. Role kamu saat ini: " .. tostring(Role.tier) .. ".",
+	}))
+	return true
+end
 
 -- ===== bersihkan instance lama (script ini dan script versi pertama) =====
 if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
@@ -1905,39 +1967,26 @@ do
 	end
 end
 
--- ===== gerbang role: untuk Basic, modul Labirin TIDAK PERNAH dibangun. =====
--- Tidak ada opt/S/koneksi/fungsi internal yang dibuat untuk Basic, jadi tidak
--- ada apa pun untuk dipanggil ulang atau dibobol lewat console/toggle paksa.
-if Role.tier == "Basic" then
-	local lockCard = UI.card(page, "LABIRIN TERKUNCI")
-	UI.label(lockCard, {
-		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
-		Text = "Fitur Navigasi Labirin khusus role Premium/Owner. Role kamu saat ini: Basic.",
-	})
-	return true
-end
-
 local OPT = {
 	MapSmall = 170, MapLarge = 320,
-		ShowFootprints = false, -- true: sel yang sudah dilewati ditandai di minimap
-		HeadBehind = 0.5, -- bagian sel di belakang pusat sel yang masih boleh jadi awal jalur
-		VerifySecs = 5, -- coba cocokkan ulang bila dinding belum cocok dengan round mana pun
+	ShowFootprints = false, -- true: sel yang sudah dilewati ditandai di minimap
+	HeadBehind = 0.5, -- bagian sel di belakang pusat sel yang masih boleh jadi awal jalur
 	ZoomStart = 3,
 	ThirdZoom = 12,
-	DetectAccept = 0.98, DetectMinParts = 40, RoundBack = 6, RoundFwd = 2,
+	ScanSecs = 3, -- jeda antar pencarian data peta game lewat getgc (hanya sampai ketemu)
 	BrightAmbient = Color3.fromRGB(215, 215, 225),
 	PathColor = Color3.fromRGB(0, 255, 255),
 	VisitedColor = Color3.fromRGB(255, 196, 0),
 	MarkColor = Color3.fromRGB(255, 60, 60),
 	ExitColor = Color3.fromRGB(80, 255, 120),
 	PocongColor = Color3.fromRGB(255, 40, 40),
+	PlayerColor = Color3.fromRGB(255, 255, 255),
 	ChaseColor = Color3.fromRGB(255, 204, 0), -- jalur ke pemain yang disusul (kuning); jalur utama tetap biru
 	PocongWarn = 40, -- stud
-	StableSecs = 0.8, ScanRadius = 300, ScanMaxRects = 2500, ScanMinHeight = 6, ScanCreatePerPoll = 400,
 }
 
--- ===== modul game (path diambil dari require() di dump Anda) =====
-local Cfg, Rules, Pocong, loadError
+-- ===== modul game (dibaca langsung, jadi ukuran/origin selalu mengikuti build) =====
+local Cfg, Rules, Sight, loadError
 do
 	local ok, err = pcall(function()
 		local shared = ReplicatedStorage:WaitForChild("Shared", 10)
@@ -1945,16 +1994,11 @@ do
 		local modules = shared:WaitForChild("Modules", 10)
 		Cfg = require(data:WaitForChild("Maze", 10))
 		Rules = require(modules:WaitForChild("MazeRules", 10))
-		local pm = modules:FindFirstChild("PocongRules")
-		if pm then
-			local okp, p = pcall(require, pm)
-			if okp then Pocong = p end
-		end
+		Sight = require(modules:WaitForChild("MazeSight", 10))
 	end)
-	if not ok or not (Cfg and Rules) then loadError = tostring(err or "modul tidak lengkap") end
+	if not ok or not (Cfg and Rules and Sight) then loadError = tostring(err or "modul tidak lengkap") end
 end
 if loadError then
-	warn("[MazeNav] gagal memuat modul game: " .. loadError)
 	pcall(function()
 		game:GetService("StarterGui"):SetCore("SendNotification",
 			{ Title = "MazeNav", Text = "Gagal memuat modul game: " .. loadError, Duration = 10 })
@@ -1962,126 +2006,265 @@ if loadError then
 	return
 end
 
-local function makeCore(Rules, Cfg)
-	local Core = {}
-	local SIZE, PITCH, WALL = Cfg.SIZE, Cfg.PITCH, Cfg.WALL
-	Core.total = SIZE * PITCH + WALL
+-- BRAIN-BEGIN (logika murni: peta yang diketahui dan pencarian jalur)
+local function makeBrain(Rules, Sight, Cfg)
+	local B = {}
+	local SIZE = Cfg.SIZE
+	local COUNT = SIZE * SIZE
+	local DIRS = { { -1, 0, 1 }, { 1, 0, 2 }, { 0, -1, 4 }, { 0, 1, 8 } } -- sama dengan Sight.SIDE
+	local UNKNOWN_COST = 3
+	local DEPTH_BIAS = 0.5 -- seberapa kuat jelajah mengutamakan sel yang jauh dari pintu
 
-	function Core.cellCenter(cx, cy)
-		local half = WALL + (PITCH - WALL) / 2
-		return cx * PITCH + half, cy * PITCH + half
+	function B.idx(x, y) return x + y * SIZE + 1 end
+	function B.xy(i) return (i - 1) % SIZE, (i - 1) // SIZE end
+	function B.edgeKey(a, b)
+		local lo, hi = math.min(a, b), math.max(a, b)
+		return lo * 2 + ((hi - lo == 1) and 0 or 1)
+	end
+	local function step(i, d)
+		local x, y = B.xy(i)
+		local nx, ny = x + d[1], y + d[2]
+		if nx < 0 or ny < 0 or nx >= SIZE or ny >= SIZE then return nil end
+		return B.idx(nx, ny)
 	end
 
-	local function key(x, z, sx, sz)
-		return string.format("%d:%d:%d:%d", math.floor(x * 10 + 0.5), math.floor(z * 10 + 0.5),
-			math.floor(sx * 10 + 0.5), math.floor(sz * 10 + 0.5))
+	function B.new()
+		return { edge = {}, solid = {}, cell = {}, things = {}, version = 0, cells = 0, dirty = {} }
 	end
-	Core.key = key
 
-	local cache, cacheN = {}, 0
-	function Core.record(round)
-		local rec = cache[round]
-		if rec then return rec end
-		local maze = Rules.generate(Rules.seed(round))
-		local set, count = {}, 0
-		for _, w in Rules.walls(maze) do
-			set[key(w.x, w.z, w.sx, w.sz)] = true
-			count += 1
+	-- solid = berasal dari data server; jejak pemain tidak boleh menimpanya.
+	-- Mengembalikan false bila data server bertentangan dengan data server sebelumnya (labirin lain).
+	function B.setEdge(map, a, b, open, fromServer)
+		local k = B.edgeKey(a, b)
+		if map.solid[k] and not fromServer then return true end
+		local old = map.edge[k]
+		local conflict = fromServer and map.solid[k] and old ~= open
+		if old ~= open then
+			map.edge[k] = open
+			map.dirty[k] = true
+			map.version += 1
 		end
-		rec = { round = round, maze = maze, set = set, count = count }
-		if cacheN >= 12 then cache, cacheN = {}, 0 end
-		cache[round] = rec
-		cacheN += 1
-		return rec
+		if fromServer then map.solid[k] = true end
+		return not conflict
 	end
 
-	-- actual: daftar { x, z, sx, sz } relatif ORIGIN. Mengembalikan round terbaik, skor 0..1, tabel skor.
-	function Core.detectRound(actual, nowRound, back, fwd)
-		local n = #actual
-		local scores = {}
-		if n == 0 then return nil, 0, scores end
-		local best, bestScore = nil, -1
-		for r = nowRound + fwd, math.max(0, nowRound - back), -1 do
-			local set = Core.record(r).set
-			local hit = 0
-			for _, a in actual do
-				if set[key(a.x, a.z, a.sx, a.sz)] then hit += 1 end
-			end
-			local score = hit / n
-			scores[r] = score
-			if score > bestScore + 1e-9
-				or (math.abs(score - bestScore) <= 1e-9 and best and math.abs(r - nowRound) < math.abs(best - nowRound)) then
-				best, bestScore = r, score
+	function B.learnCell(map, i, sides)
+		if type(i) ~= "number" or i < 1 or i > COUNT or i % 1 ~= 0 then return true end
+		local fine = true
+		for _, d in DIRS do
+			local n = step(i, d)
+			if n and not B.setEdge(map, i, n, bit32.btest(sides, d[3]), true) then fine = false end
+		end
+		if not map.cell[i] then
+			map.cell[i] = true
+			map.cells += 1
+			map.version += 1
+		end
+		return fine
+	end
+
+	function B.addThing(map, kind, cell)
+		if type(kind) ~= "number" or type(cell) ~= "number" or cell < 1 or cell > COUNT then return end
+		if map.things[kind] ~= cell then
+			map.things[kind] = cell
+			map.version += 1
+		end
+	end
+
+	-- view = { maze, known } milik game (MazeSight.view)
+	function B.learnView(map, view, things)
+		local fine = true
+		for i, v in view.known do
+			if v == true and not map.cell[i] then
+				local x, y = B.xy(i)
+				if not B.learnCell(map, i, Sight.sides(view.maze, x, y)) then fine = false end
 			end
 		end
-		return best, bestScore, scores
+		if things then
+			for _, t in things do B.addThing(map, t.kind, t.cell) end
+		end
+		return fine
 	end
 
-	function Core.distancesFrom(maze, x, y)
-		return Rules.distances(maze, x, y)
-	end
-
-	-- Jalur terpendek dari (cx,cy) menuju sel asal `dist` (BFS dari target). Tidak memakai Rules.trail
-	-- karena trail bawaan game bisa menambahkan dua sel sekaligus jika ada dua tetangga dengan jarak sama.
-	function Core.route(maze, dist, cx, cy)
-		local cells = {}
-		local x, y = cx, cy
-		for _ = 1, SIZE * SIZE do
-			local d = dist[x + y * SIZE + 1]
-			if d == nil or d <= 0 then break end
-			local nx, ny
-			for _, w in Rules.ways(maze, x, y) do
-				if dist[w.x + w.y * SIZE + 1] == d - 1 then
-					nx, ny = w.x, w.y
-					break
+	-- BFS hanya lewat bukaan yang sudah pasti
+	function B.flood(map, from)
+		local dist, prev, queue = { [from] = 0 }, {}, { from }
+		local head = 1
+		while head <= #queue do
+			local i = queue[head]
+			head += 1
+			for _, d in DIRS do
+				local n = step(i, d)
+				if n and dist[n] == nil and map.edge[B.edgeKey(i, n)] == true then
+					dist[n], prev[n] = dist[i] + 1, i
+					queue[#queue + 1] = n
 				end
 			end
-			if not nx then break end
-			x, y = nx, ny
-			cells[#cells + 1] = { x = x, y = y }
 		end
-		local pts = { { x = cx, y = cy } }
-		local px, py, dx0, dy0 = cx, cy, nil, nil
-		for _, c in cells do
-			local dx, dy = c.x - px, c.y - py
-			if dx0 and (dx ~= dx0 or dy ~= dy0) then
-				pts[#pts + 1] = { x = px, y = py }
-			end
-			dx0, dy0 = dx, dy
-			px, py = c.x, c.y
-		end
-		pts[#pts + 1] = { x = px, y = py }
-		return cells, pts
+		return dist, prev, queue
 	end
 
-	return Core
+	local function unwind(prev, from, to)
+		local path = { to }
+		while path[#path] ~= from do path[#path + 1] = prev[path[#path]] end
+		local out = {}
+		for i = #path, 1, -1 do out[#out + 1] = path[i] end
+		return out
+	end
+
+	-- rute optimis: sisi belum diketahui dianggap bisa dilewati dengan biaya lebih mahal
+	function B.hopeful(map, from, goal)
+		local cost, prev, done = { [from] = 0 }, {}, {}
+		local buckets, level, pending = { [0] = { from } }, 0, 1
+		while pending > 0 do
+			local list = buckets[level]
+			if list then
+				local n = 1
+				while n <= #list do
+					local i = list[n]
+					n += 1
+					pending -= 1
+					if not done[i] and cost[i] == level then
+						done[i] = true
+						if i == goal then return unwind(prev, from, goal) end
+						for _, d in DIRS do
+							local j = step(i, d)
+							if j then
+								local e = map.edge[B.edgeKey(i, j)]
+								if e ~= false then
+									local c = level + (e and 1 or UNKNOWN_COST)
+									if cost[j] == nil or c < cost[j] then
+										cost[j], prev[j] = c, i
+										buckets[c] = buckets[c] or {}
+										table.insert(buckets[c], j)
+										pending += 1
+									end
+								end
+							end
+						end
+					end
+				end
+				buckets[level] = nil
+			end
+			level += 1
+		end
+		return nil
+	end
+
+	-- Hasil: { path = {idx...}, complete = bool, mode = "exact"|"toward"|"explore"|"none", frontier = idx? }
+	-- path HANYA berisi bukaan yang sudah pasti, jadi garisnya tidak pernah menembus dinding.
+	function B.plan(map, from, goal, keep)
+		local dist, prev, order = B.flood(map, from)
+		if goal then
+			if dist[goal] then
+				return { path = unwind(prev, from, goal), complete = true, mode = "exact" }
+			end
+			local guess = B.hopeful(map, from, goal)
+			if guess then
+				local path = { from }
+				for k = 2, #guess do
+					if map.edge[B.edgeKey(guess[k - 1], guess[k])] ~= true then break end
+					path[#path + 1] = guess[k]
+				end
+				return { path = path, complete = false, mode = "toward", remain = #guess - #path }
+			end
+		end
+		-- jelajah: sel tepi terdekat, diutamakan yang makin jauh dari pintu (exit = titik terjauh dari pintu)
+		local depth = B.flood(map, B.idx(Cfg.DOOR.x, Cfg.DOOR.y))
+		local best, bestScore, keepScore
+		for _, i in order do
+			-- server baru mengirim isi sel (termasuk bola) setelah sel itu terlihat
+			if i ~= from and not map.cell[i] then
+				local score = dist[i] - DEPTH_BIAS * (depth[i] or 0)
+				if i == keep then keepScore = score end
+				if not bestScore or score < bestScore then best, bestScore = i, score end
+			end
+		end
+		if keepScore and keepScore <= bestScore + 6 then best = keep end
+		if not best then return { path = { from }, complete = false, mode = "none" } end
+		return { path = unwind(prev, from, best), complete = false, mode = "explore", frontier = best }
+	end
+
+	-- daftar sel -> titik belok saja (untuk digambar)
+	function B.corners(path)
+		local pts = {}
+		for k, i in ipairs(path) do
+			local keep = k == 1 or k == #path
+			if not keep then keep = (i - path[k - 1]) ~= (path[k + 1] - i) end
+			if keep then
+				local x, y = B.xy(i)
+				pts[#pts + 1] = { x = x, y = y }
+			end
+		end
+		return pts
+	end
+
+	-- wadah peta milik MazeServiceClient: { [round % 256] = { view, things, slices } }
+	function B.isRecord(r)
+		if type(r) ~= "table" then return false end
+		local view = rawget(r, "view")
+		if type(view) ~= "table" or type(rawget(r, "things")) ~= "table" or type(rawget(r, "slices")) ~= "table" then
+			return false
+		end
+		local maze = rawget(view, "maze")
+		return type(rawget(view, "known")) == "table" and type(maze) == "table" and rawget(maze, "size") == SIZE
+	end
+	function B.isContainer(t)
+		local k, v = next(t)
+		if type(k) ~= "number" or k < 0 or k > 255 or k % 1 ~= 0 then return false end
+		return B.isRecord(v)
+	end
+	-- hanya ronde berjalan: tabel ronde lama tidak boleh masuk ke peta baru
+	function B.pickRecord(container, round)
+		local r = rawget(container, round % 256)
+		return B.isRecord(r) and r or nil
+	end
+
+	-- paket "seen" mentah; ditolak bila panjang/ronde tidak cocok persis
+	function B.readPacket(buf, round)
+		local ok, msg = pcall(Sight.unpack, buf)
+		if not ok or not msg then return nil end
+		if msg.tag ~= round % 256 then return nil end
+		local okP, again = pcall(Sight.pack, msg)
+		if not okP or buffer.len(again) ~= buffer.len(buf) then return nil end
+		return msg
+	end
+
+	return B
+end
+-- BRAIN-END
+
+local Brain = makeBrain(Rules, Sight, Cfg)
+local O = Cfg.ORIGIN
+local SIZE, PITCH, WALL = Cfg.SIZE, Cfg.PITCH, Cfg.WALL
+local TOTAL = SIZE * PITCH + WALL
+
+local function cellCenter(cx, cy)
+	local half = WALL + (PITCH - WALL) / 2
+	return cx * PITCH + half, cy * PITCH + half
 end
 
-local Core = makeCore(Rules, Cfg)
-local O = Cfg.ORIGIN
-local SIZE, PITCH, WALL, HEIGHT = Cfg.SIZE, Cfg.PITCH, Cfg.WALL, Cfg.HEIGHT
-local TOTAL = Core.total
+-- kind bola: 0 = bola EXIT, 1.. = indeks Cfg.SPIRITS (dari claimBall di MazeServiceClient)
+local TARGETS = { { name = "EXIT", kind = 0, color = OPT.ExitColor } }
+for i, def in ipairs(Cfg.SPIRITS) do
+	TARGETS[#TARGETS + 1] = { name = def.name, kind = i, color = def.core }
+end
 
 -- ===== state =====
 local S = {
-	alive = true, folder = nil, rec = nil, round = nil,
-	targets = {}, targetIdx = 1, distCache = {},
-	cell = nil, hintPts = nil, head = nil,
-	visited = {}, marks = {},
-	pocongRoutes = {}, nearestPocong = nil,
-	detectToken = 0, mapToken = 0,
-	msg = "Menunggu dinding labirin...", err = nil, lastErr = nil,
-	beacons = {},
-	mode = nil, sig = nil, sigAt = 0, pending = false, lastPoll = -10,
-	source = nil, listCount = 0, bestRound = nil, bestScore = nil, lastVerify = -1e9,
-	chase = nil, chaseList = {}, chaseLines = {}, chaseHead = nil, chasePts = nil, chaseKey = nil,
-	chaseMeIdx = nil, chaseMeRound = nil, chaseDistMe = nil, statusExtra = 0,
+	alive = true, map = Brain.new(), round = nil,
+	targetIdx = 1, cell = nil, plan = nil, planKey = nil, keep = nil, hintPts = nil, head = nil,
+	visited = {}, marks = {}, beacons = {}, beaconKey = nil,
+	lastErr = nil, early = {},
+	container = nil, lastScan = -1e9, scans = 0, packets = 0, hookCalls = 0, remoteName = nil,
+	chase = nil, chaseList = {}, chaseLines = {}, chaseHead = nil, chasePts = nil, chaseKey = nil, statusExtra = 0,
+	last = {}, -- sel terakhir tiap pemain: { i, t }
+	pocongs = {}, nearestPocong = nil,
 }
 local opt = {
-	nav = false, -- sakelar utama: semua fitur navigasi diam sampai dinyalakan di dalam labirin
+	nav = false, -- sakelar utama: semua fitur navigasi diam sampai dinyalakan
 	minimap = true, big = false, follow = true, path = true, pocong = true,
-	beacons = true, bright = false, third = false,
-	fallback = true, -- scan cadangan (mode C) selalu aktif
+	beacons = true, learnOthers = true, bright = false, third = false,
 }
 local zoom = OPT.ZoomStart
 local connections = {}
@@ -2101,6 +2284,9 @@ local function getRoot()
 	local ch = lp.Character
 	return ch and ch:FindFirstChild("HumanoidRootPart")
 end
+local function nowRound()
+	return Rules.round(Workspace:GetServerTimeNow())
+end
 
 -- ===== folder 3D (hanya terlihat di klien Anda) =====
 local navFolder = Instance.new("Folder")
@@ -2113,7 +2299,7 @@ local function subFolder(name)
 	return f
 end
 local pathFolder, markFolder, beaconFolder = subFolder("Path"), subFolder("Marks"), subFolder("Beacons")
-local chaseFolder = subFolder("Chase")
+local chaseFolder, tagFolder = subFolder("Chase"), subFolder("Tags")
 
 -- ===== GUI =====
 local Theme = UI.theme
@@ -2151,10 +2337,10 @@ local function makeDraggable(handle, target)
 end
 
 -- Minimap: kartu berisi judul (bisa digeser), holder (peta, clip) dan statusBar di bawahnya
-local MAP_HEAD, MAP_PAD = 26, 6
+local MAP_HEAD, MAP_PAD, STATUS_H = 26, 6, 66
 local mapPx = OPT.MapSmall
 local mapBox = make("Frame", {
-	Size = UDim2.fromOffset(mapPx + MAP_PAD * 2, MAP_HEAD + mapPx + 66 + MAP_PAD), AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.fromOffset(mapPx + MAP_PAD * 2, MAP_HEAD + mapPx + STATUS_H + MAP_PAD), AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(1, -8, 0, 56), BackgroundColor3 = Theme.white, BorderSizePixel = 0, Active = true, ZIndex = 10,
 }, gui)
 UI.corner(mapBox, 12)
@@ -2171,7 +2357,7 @@ local holder = make("Frame", {
 }, mapBox)
 UI.stroke(holder, Theme.line, 1)
 local statusBar = make("TextLabel", {
-	Position = UDim2.fromOffset(MAP_PAD, MAP_HEAD + mapPx + 4), Size = UDim2.fromOffset(mapPx, 64),
+	Position = UDim2.fromOffset(MAP_PAD, MAP_HEAD + mapPx + 4), Size = UDim2.fromOffset(mapPx, STATUS_H - 2),
 	BackgroundColor3 = Theme.yellowSoft, BorderSizePixel = 0,
 	TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
 	TextSize = 11, Font = Enum.Font.GothamMedium, TextColor3 = Theme.text, Text = "...",
@@ -2189,7 +2375,7 @@ local function layer(z)
 end
 local layerWalls, layerVisited, layerPath, layerMarks, layerPoi, layerPocong =
 	layer(1), layer(2), layer(3), layer(4), layer(5), layer(6)
-local layerChase = layer(3)
+local layerChase, layerPlayers = layer(3), layer(7)
 local playerMark = make("TextLabel", {
 	Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1,
 	Text = "▲", TextSize = 18, Font = Enum.Font.GothamBold, TextColor3 = Theme.mapPlayer,
@@ -2213,6 +2399,49 @@ local function pip(parent, cx, cz, px, color, round)
 	return f
 end
 local function clearLayer(l) for _, c in ipairs(l:GetChildren()) do c:Destroy() end end
+
+-- ===== dinding di minimap: hanya yang sudah diketahui, diperbarui bertahap =====
+local wallFrames = {}
+local function drawBorder()
+	local full = SIZE * PITCH + WALL
+	local half = WALL / 2
+	rect(layerWalls, full / 2, half, full, WALL, Theme.mapWall)
+	rect(layerWalls, full / 2, full - half, full, WALL, Theme.mapWall)
+	rect(layerWalls, half, full / 2, WALL, full, Theme.mapWall)
+	local before = Cfg.DOOR.y * PITCH + WALL
+	local after = (Cfg.DOOR.y + 1) * PITCH
+	rect(layerWalls, full - half, before / 2, WALL, before, Theme.mapWall)
+	rect(layerWalls, full - half, (after + full) / 2, WALL, full - after, Theme.mapWall)
+	local dx, dz = cellCenter(Cfg.DOOR.x, Cfg.DOOR.y)
+	pip(layerWalls, dx, dz, 8, Theme.mapDoor, false)
+end
+local function clearWalls()
+	clearLayer(layerWalls)
+	wallFrames = {}
+	drawBorder()
+end
+local function updateWalls()
+	local map = S.map
+	local made = 0
+	for k in map.dirty do
+		local lo, vertical = k // 2, k % 2 == 1
+		local x, y = Brain.xy(lo)
+		local open = map.edge[k]
+		if open == false and not wallFrames[k] then
+			if vertical then
+				wallFrames[k] = rect(layerWalls, x * PITCH + (PITCH + WALL) / 2, (y + 1) * PITCH + WALL / 2, PITCH + WALL, WALL, Theme.mapWall)
+			else
+				wallFrames[k] = rect(layerWalls, (x + 1) * PITCH + WALL / 2, y * PITCH + (PITCH + WALL) / 2, WALL, PITCH + WALL, Theme.mapWall)
+			end
+			made += 1
+		elseif open == true and wallFrames[k] then
+			wallFrames[k]:Destroy()
+			wallFrames[k] = nil
+		end
+		map.dirty[k] = nil
+		if made >= 200 then break end
+	end
+end
 
 -- ===== jalur, jejak, tanda =====
 -- awal segmen pertama = proyeksi pemain pada segmen itu, sehingga bagian di belakang kaki hilang
@@ -2248,11 +2477,35 @@ local function placeHead(h, sx, sz)
 		h.part.CFrame = CFrame.lookAt((wa + h.wb) / 2, h.wb)
 	end
 end
-local function trimPath(root)
-	local h = S.head
+local function trim(h, root)
 	if not h or not root then return end
 	local sx, sz = headStart(h.ax, h.az, h.bx, h.bz, root.Position.X - O.X, root.Position.Z - O.Z, h.behind)
 	placeHead(h, sx, sz)
+end
+
+-- menggambar satu rute (minimap + lantai); mengembalikan segmen pertama
+local function drawRoute(pts, mapLayer, folder, mapColor, partColor, lift, thick)
+	local head
+	for i = 1, #pts - 1 do
+		local a, b = pts[i], pts[i + 1]
+		local ax, az = cellCenter(a.x, a.y)
+		local bx, bz = cellCenter(b.x, b.y)
+		local frame = rect(mapLayer, (ax + bx) / 2, (az + bz) / 2, math.abs(bx - ax) + thick, math.abs(bz - az) + thick, mapColor)
+		local wa = Rules.cellPosition(a.x, a.y) + Vector3.new(0, lift, 0)
+		local wb = Rules.cellPosition(b.x, b.y) + Vector3.new(0, lift, 0)
+		local d = wb - wa
+		if d.Magnitude > 0.01 then
+			local part = make("Part", {
+				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+				Material = Enum.Material.Neon, Color = partColor,
+				Size = Vector3.new(0.45, 0.06, d.Magnitude + 0.45), CFrame = CFrame.lookAt((wa + wb) / 2, wb),
+			}, folder)
+			if i == 1 then
+				head = { frame = frame, part = part, ax = ax, az = az, bx = bx, bz = bz, wb = wb, behind = PITCH * OPT.HeadBehind, t = thick }
+			end
+		end
+	end
+	return head
 end
 
 local function drawPath(pts)
@@ -2260,61 +2513,31 @@ local function drawPath(pts)
 	clearLayer(layerPath)
 	S.head = nil
 	if not opt.path or not pts then return end
-	for i = 1, #pts - 1 do
-		local a, b = pts[i], pts[i + 1]
-		-- minimap (segmen selalu sejajar sumbu)
-		local ax, az = Core.cellCenter(a.x, a.y)
-		local bx, bz = Core.cellCenter(b.x, b.y)
-		local frame = rect(layerPath, (ax + bx) / 2, (az + bz) / 2, math.abs(bx - ax) + PATH_T, math.abs(bz - az) + PATH_T, UI.theme.mapPath)
-		-- 3D di lantai (Rules.cellPosition = pusat sel pada ketinggian lantai ORIGIN.Y)
-		local wa = Rules.cellPosition(a.x, a.y) + Vector3.new(0, 0.08, 0)
-		local wb = Rules.cellPosition(b.x, b.y) + Vector3.new(0, 0.08, 0)
-		local d = wb - wa
-		if d.Magnitude > 0.01 then
-			local part = make("Part", {
-				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
-				Material = Enum.Material.Neon, Color = OPT.PathColor,
-				Size = Vector3.new(0.45, 0.06, d.Magnitude + 0.45), CFrame = CFrame.lookAt((wa + wb) / 2, wb),
-			}, pathFolder)
-			if i == 1 then
-				S.head = { frame = frame, part = part, ax = ax, az = az, bx = bx, bz = bz, wb = wb, behind = PITCH * OPT.HeadBehind }
-			end
-		end
-	end
+	S.head = drawRoute(pts, layerPath, pathFolder, Theme.mapPath, OPT.PathColor, 0.08, PATH_T)
 end
 
 local function markVisited(idx, cx, cy)
 	if S.visited[idx] then return end
-	local lx, lz = Core.cellCenter(cx, cy)
+	local lx, lz = cellCenter(cx, cy)
 	S.visited[idx] = rect(layerVisited, lx, lz, 6, 6, OPT.VisitedColor, 0.4)
 end
 
 local function toggleMark()
-	if not S.cell or not S.rec then S.msg = "Belum di dalam labirin"; return end
-	local idx = S.cell.x + S.cell.y * SIZE + 1
+	if not S.cell then return end
+	local idx = Brain.idx(S.cell.x, S.cell.y)
 	local m = S.marks[idx]
 	if m then
 		m.frame:Destroy(); m.part:Destroy(); S.marks[idx] = nil
 		return
 	end
-	local lx, lz = Core.cellCenter(S.cell.x, S.cell.y)
+	local lx, lz = cellCenter(S.cell.x, S.cell.y)
 	local frame = pip(layerMarks, lx, lz, 9, OPT.MarkColor, false)
-	local pos = Rules.cellPosition(S.cell.x, S.cell.y)
 	local part = make("Part", {
 		Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
 		Material = Enum.Material.Neon, Color = OPT.MarkColor, Size = Vector3.new(1.2, 5, 1.2),
-		Position = pos + Vector3.new(0, 2.5, 0),
+		Position = Rules.cellPosition(S.cell.x, S.cell.y) + Vector3.new(0, 2.5, 0),
 	}, markFolder)
 	S.marks[idx] = { frame = frame, part = part }
-end
-
-local function resetTrail()
-	for _, f in pairs(S.visited) do f:Destroy() end
-	for _, m in pairs(S.marks) do m.frame:Destroy(); m.part:Destroy() end
-	S.visited, S.marks = {}, {}
-	S.cell, S.hintPts, S.head = nil, nil, nil
-	pathFolder:ClearAllChildren()
-	clearLayer(layerPath)
 end
 
 -- ===== susul pemain lain di labirin (jalur kuning, terpisah dari jalur utama biru) =====
@@ -2328,12 +2551,11 @@ local function playerName(p)
 	return (p.DisplayName ~= nil and p.DisplayName ~= "") and p.DisplayName or p.Name
 end
 
--- kotak status minimap dibesarkan saat ada pemain yang disusul (2 baris tambahan)
 local function setStatusExtra(extra)
 	if S.statusExtra == extra then return end
 	S.statusExtra = extra
-	mapBox.Size = UDim2.fromOffset(mapPx + MAP_PAD * 2, MAP_HEAD + mapPx + 66 + MAP_PAD + extra)
-	statusBar.Size = UDim2.fromOffset(mapPx, 64 + extra)
+	mapBox.Size = UDim2.fromOffset(mapPx + MAP_PAD * 2, MAP_HEAD + mapPx + STATUS_H + MAP_PAD + extra)
+	statusBar.Size = UDim2.fromOffset(mapPx, STATUS_H - 2 + extra)
 end
 
 -- pemain lain yang sedang berada di dalam labirin (sel terbaca oleh Rules.cellAt)
@@ -2346,7 +2568,7 @@ local function playersInMaze()
 			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
 			if hrp and not (hum and hum.Health <= 0) then
 				local cx, cy = Rules.cellAt(hrp.Position)
-				if cx then out[#out + 1] = { player = p, name = playerName(p), x = cx, y = cy, pos = hrp.Position } end
+				if cx then out[#out + 1] = { player = p, name = playerName(p), x = cx, y = cy, pos = hrp.Position, root = hrp } end
 			end
 		end
 	end
@@ -2358,44 +2580,6 @@ local function clearChasePath()
 	chaseFolder:ClearAllChildren()
 	clearLayer(layerChase)
 	S.chaseHead, S.chasePts, S.chaseKey = nil, nil, nil
-end
-local function clearChaseDraw()
-	clearChasePath()
-	S.chaseMeIdx, S.chaseMeRound, S.chaseDistMe = nil, nil, nil
-	S.chaseList, S.chaseLines = {}, {}
-	chaseMark.Visible = false
-	setStatusExtra(0)
-end
-
-local function drawChase(pts)
-	clearChasePath()
-	if not pts then return end
-	for i = 1, #pts - 1 do
-		local a, b = pts[i], pts[i + 1]
-		local ax, az = Core.cellCenter(a.x, a.y)
-		local bx, bz = Core.cellCenter(b.x, b.y)
-		local frame = rect(layerChase, (ax + bx) / 2, (az + bz) / 2, math.abs(bx - ax) + CHASE_T, math.abs(bz - az) + CHASE_T, OPT.ChaseColor)
-		-- sedikit lebih tinggi dari jalur utama (0.08) agar tidak berkedip saat dua jalur tumpang tindih
-		local wa = Rules.cellPosition(a.x, a.y) + Vector3.new(0, 0.16, 0)
-		local wb = Rules.cellPosition(b.x, b.y) + Vector3.new(0, 0.16, 0)
-		local d = wb - wa
-		if d.Magnitude > 0.01 then
-			local part = make("Part", {
-				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
-				Material = Enum.Material.Neon, Color = OPT.ChaseColor,
-				Size = Vector3.new(0.45, 0.06, d.Magnitude + 0.45), CFrame = CFrame.lookAt((wa + wb) / 2, wb),
-			}, chaseFolder)
-			if i == 1 then
-				S.chaseHead = { frame = frame, part = part, ax = ax, az = az, bx = bx, bz = bz, wb = wb, behind = PITCH * OPT.HeadBehind, t = CHASE_T }
-			end
-		end
-	end
-end
-local function trimChase(root)
-	local h = S.chaseHead
-	if not h or not root then return end
-	local sx, sz = headStart(h.ax, h.az, h.bx, h.bz, root.Position.X - O.X, root.Position.Z - O.Z, h.behind)
-	placeHead(h, sx, sz)
 end
 
 -- ketuk: MATI -> pemain 1 -> pemain 2 -> ... -> MATI (hanya pemain yang sedang di labirin)
@@ -2420,296 +2604,303 @@ local function chaseCycle()
 	if refreshChaseUi then refreshChaseUi() end
 end
 
--- ===== target (EXIT dan orb) =====
-local function getDist(i)
-	local d = S.distCache[i]
-	if not d then
-		local t = S.targets[i]
-		d = Core.distancesFrom(S.rec.maze, t.x, t.y)
-		S.distCache[i] = d
-	end
-	return d
+-- ===== penanda 3D menembus dinding (bola dan pemain) =====
+local function billboard(parent, name, color, adornee, height)
+	local bb = make("BillboardGui", {
+		Name = name, Size = UDim2.fromOffset(130, 40), AlwaysOnTop = true, Adornee = adornee,
+		StudsOffsetWorldSpace = Vector3.new(0, height, 0), Enabled = opt.beacons,
+	}, parent)
+	local text = make("TextLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 13,
+		TextColor3 = color, TextStrokeTransparency = 0.2, Text = name,
+	}, bb)
+	return bb, text
 end
 
-local function buildBeacons()
+local function clearBeacons()
 	beaconFolder:ClearAllChildren()
-	S.beacons = {}
-	for i, t in ipairs(S.targets) do
-		local up = t.orb and Cfg.BALL_UP or 6
-		local part = make("Part", {
-			Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
-			Transparency = 1, Size = Vector3.new(0.2, 0.2, 0.2),
-			Position = Rules.cellPosition(t.x, t.y) + Vector3.new(0, up, 0),
-		}, beaconFolder)
-		local bb = make("BillboardGui", {
-			Size = UDim2.fromOffset(130, 44), AlwaysOnTop = true, Enabled = opt.beacons,
-		}, part)
-		local label = make("TextLabel", {
-			Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 14,
-			TextColor3 = t.color, TextStrokeTransparency = 0.3, Text = t.name,
-		}, bb)
-		S.beacons[i] = { part = part, gui = bb, label = label }
-	end
+	clearLayer(layerPoi)
+	S.beacons, S.beaconKey = {}, nil
 end
-
--- ===== minimap statis (dibangun sekali per labirin) =====
-local pocongDots = {}
-local function buildMap(token)
-	clearLayer(layerWalls); clearLayer(layerPoi); clearLayer(layerPocong)
-	pocongDots = {}
-	local rec = S.rec
-	local list = Rules.walls(rec.maze)
-	for i, w in ipairs(list) do
-		rect(layerWalls, w.x, w.z, w.sx, w.sz, UI.theme.mapWall)
-		if i % 150 == 0 then
-			task.wait()
-			if token ~= S.mapToken or not S.alive then return end
+local function syncBeacons()
+	local key = ""
+	for _, t in ipairs(TARGETS) do key ..= ":" .. tostring(S.map.things[t.kind] or 0) end
+	if key == S.beaconKey then return end
+	clearBeacons()
+	S.beaconKey = key
+	for i, t in ipairs(TARGETS) do
+		local cell = S.map.things[t.kind]
+		if cell then
+			local x, y = Brain.xy(cell)
+			local part = make("Part", {
+				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+				Transparency = 1, Size = Vector3.new(0.2, 0.2, 0.2),
+				Position = Rules.cellPosition(x, y) + Vector3.new(0, Cfg.BALL_UP, 0),
+			}, beaconFolder)
+			local gui_, text = billboard(part, t.name, t.color, part, 1.5)
+			local lx, lz = cellCenter(x, y)
+			pip(layerPoi, lx, lz, 11, t.color, true)
+			S.beacons[i] = { part = part, gui = gui_, label = text }
 		end
 	end
-	local dx, dz = Core.cellCenter(Cfg.DOOR.x, Cfg.DOOR.y)
-	pip(layerPoi, dx, dz, 8, UI.theme.mapDoor, false)
-	for _, t in ipairs(S.targets) do
-		local lx, lz = Core.cellCenter(t.x, t.y)
-		pip(layerPoi, lx, lz, t.orb and 10 or 12, t.color, t.orb)
-	end
-	for i = 1, #S.pocongRoutes do
-		local dot = pip(layerPocong, 0, 0, 9, OPT.PocongColor, true)
-		dot.Visible = false
-		pocongDots[i] = dot
+end
+
+local playerViews = {} -- [Player] = { dot, gui, label }
+local function dropPlayerView(p)
+	local v = playerViews[p]
+	if v then
+		v.dot:Destroy(); v.gui:Destroy()
+		playerViews[p] = nil
 	end
 end
-
-local scanKnown = {} -- mode scan: key -> { f = frame, x, z }
-
-local function wallRectFrame(w)
-	local f = rect(layerWalls, w.x, w.z, w.sx, w.sz, UI.theme.mapWall)
-	f.Rotation = w.rot or 0
-	return f
-end
-
-local function resetMaze(msg)
-	S.detectToken += 1
-	S.mapToken += 1
-	S.rec, S.round, S.targets, S.distCache, S.pocongRoutes = nil, nil, {}, {}, {}
-	S.nearestPocong, S.err, S.mode = nil, nil, nil
-	resetTrail()
-	clearChaseDraw()
-	beaconFolder:ClearAllChildren()
-	S.beacons = {}
-	clearLayer(layerWalls); clearLayer(layerPoi); clearLayer(layerPocong)
-	pocongDots, scanKnown = {}, {}
-	S.msg = msg or "Menunggu dinding labirin..."
-end
-
-local function setMaze(round)
-	if S.rec and S.round == round and S.mode == "exact" then return end
-	resetMaze()
-	local rec = Core.record(round)
-	S.rec, S.round, S.mode = rec, round, "exact"
-	local maze = rec.maze
-	S.targets = { { name = "EXIT", x = maze.goal.x, y = maze.goal.y, color = OPT.ExitColor } }
-	local okS, sp = pcall(Rules.spirits, maze, Rules.seed(round))
-	if okS and type(sp) == "table" then
-		for i, c in ipairs(sp) do
-			local def = Cfg.SPIRITS[i]
-			S.targets[#S.targets + 1] = {
-				name = def and def.name or ("Orb " .. i), x = c.x, y = c.y,
-				color = def and def.core or Color3.new(1, 1, 1), orb = true,
-			}
+local function syncPlayers(list, root)
+	local seen = {}
+	for _, e in ipairs(list) do
+		seen[e.player] = true
+		local v = playerViews[e.player]
+		if v and v.root ~= e.root then dropPlayerView(e.player); v = nil end
+		if not v then
+			local gui_, text = billboard(tagFolder, e.name, OPT.PlayerColor, e.root, 3.5)
+			v = { dot = pip(layerPlayers, 0, 0, 8, OPT.PlayerColor, true), gui = gui_, label = text, root = e.root }
+			playerViews[e.player] = v
 		end
+		v.dot.Position = UDim2.fromScale((e.pos.X - O.X) / TOTAL, (e.pos.Z - O.Z) / TOTAL)
+		v.label.Text = ("%s\n%d st"):format(e.name, math.floor((e.pos - root.Position).Magnitude))
 	end
-	if S.targetIdx > #S.targets then S.targetIdx = 1 end
-	if Pocong then
-		local okP, routes = pcall(Pocong.patrols, maze, Rules.seed(round))
-		if okP and type(routes) == "table" then
-			for _, r in routes do S.pocongRoutes[#S.pocongRoutes + 1] = r end
-		end
+	for p in pairs(playerViews) do
+		if not seen[p] then dropPlayerView(p) end
 	end
-	buildBeacons()
-	local token = S.mapToken
-	task.spawn(function() safe("buildMap", buildMap, token) end)
-	S.msg = ("Round %d terdeteksi"):format(round)
 end
 
--- Mode B: dinding nyata dari part yang ditemukan, tetapi round tidak cocok dengan generator (tanpa jalur)
-local function setParts(list)
-	resetMaze()
-	S.mode = "parts"
-	local token = S.mapToken
-	task.spawn(function()
-		for i, w in ipairs(list) do
-			safe("rect", wallRectFrame, w)
-			if i % 150 == 0 then
-				task.wait()
-				if token ~= S.mapToken or not S.alive then return end
+-- ===== pocong: folder Workspace.MazePocong (modul Pocongs), posisi = part "Root". Hanya dibaca. =====
+-- Game melepas model dari folder bila pocong lebih jauh dari Cfg.POCONG_NEAR stud.
+local function stepPocongs(root)
+	local folder = Workspace:FindFirstChild("MazePocong")
+	local nearest
+	local live = {}
+	for _, m in ipairs(folder and folder:GetChildren() or {}) do
+		local body = m:FindFirstChild("Root")
+		if body and Rules.outside(body.Position) == nil then
+			live[m] = true
+			local dot = S.pocongs[m]
+			if not dot then
+				dot = pip(layerPocong, 0, 0, 9, OPT.PocongColor, true)
+				S.pocongs[m] = dot
 			end
+			dot.Position = UDim2.fromScale((body.Position.X - O.X) / TOTAL, (body.Position.Z - O.Z) / TOTAL)
+			local dx, dz = body.Position.X - root.Position.X, body.Position.Z - root.Position.Z
+			local d = math.sqrt(dx * dx + dz * dz)
+			if not nearest or d < nearest then nearest = d end
+		end
+	end
+	for m, dot in pairs(S.pocongs) do
+		if not live[m] then
+			dot:Destroy()
+			S.pocongs[m] = nil
+		end
+	end
+	S.nearestPocong = opt.pocong and nearest or nil
+end
+
+-- ===== bola: folder Workspace.MazeOrbs (modul Orbs), nama model "Orb" / judul spirit =====
+local ORB_KIND = { Orb = 0 }
+for i, def in ipairs(Cfg.SPIRITS) do ORB_KIND[def.title] = i end
+local function readOrbs()
+	-- beberapa detik setelah shift, model ronde lama bisa masih ada
+	if Workspace:GetServerTimeNow() - S.round * Cfg.ROUND < 5 then return end
+	local folder = Workspace:FindFirstChild("MazeOrbs")
+	if not folder then return end
+	for _, m in ipairs(folder:GetChildren()) do
+		local kind = ORB_KIND[m.Name]
+		if kind then
+			local cx, cy = Rules.cellAt(m:GetPivot().Position)
+			if cx then Brain.addThing(S.map, kind, Brain.idx(cx, cy)) end
+		end
+	end
+end
+
+-- ===== sumber data peta =====
+local function resetKnowledge()
+	S.map = Brain.new()
+	S.cell, S.plan, S.planKey, S.keep, S.hintPts, S.head, S.hint = nil, nil, nil, nil, nil, nil, nil
+	S.last = {}
+	for _, f in pairs(S.visited) do f:Destroy() end
+	for _, m in pairs(S.marks) do m.frame:Destroy(); m.part:Destroy() end
+	S.visited, S.marks = {}, {}
+	pathFolder:ClearAllChildren()
+	clearLayer(layerPath)
+	clearChasePath()
+	clearBeacons()
+	clearWalls()
+end
+
+-- paket yang sama bisa datang lewat hook dan remote; menerapkannya dua kali tidak mengubah apa pun
+local function applyPacket(msg)
+	local fine = true
+	for i, cell in ipairs(msg.cells) do
+		if not Brain.learnCell(S.map, cell, msg.sides[i]) then fine = false end
+	end
+	for _, t in ipairs(msg.things) do Brain.addThing(S.map, t.kind, t.cell) end
+	S.packets += 1
+	return fine
+end
+local function checkRound()
+	local r = nowRound()
+	if r ~= S.round then
+		S.round = r
+		resetKnowledge()
+		for _, msg in ipairs(S.early) do
+			if msg.tag == r % 256 then applyPacket(msg) end
+		end
+		S.early = {}
+	end
+end
+local function onBuffer(buf)
+	if typeof(buf) ~= "buffer" then return false end
+	checkRound()
+	local msg = Brain.readPacket(buf, S.round)
+	if not msg then
+		-- server bisa mengirim ronde berikutnya sebelum jam shift: simpan dulu
+		local early = Brain.readPacket(buf, S.round + 1)
+		if early and #S.early < 64 then S.early[#S.early + 1] = early end
+		return early ~= nil
+	end
+	if not applyPacket(msg) then
+		resetKnowledge()
+		applyPacket(msg)
+	end
+	return true
+end
+
+-- jalur resmi dari server (trail/guide): sel berurutan = bukaan pasti
+local function onServerPath(round, cells)
+	checkRound()
+	if round ~= S.round or type(cells) ~= "table" then return end
+	for k = 2, #cells do
+		local a, b = cells[k - 1], cells[k]
+		if type(a) == "number" and type(b) == "number" then
+			local ax, ay = Brain.xy(a)
+			local bx, by = Brain.xy(b)
+			if math.abs(ax - bx) + math.abs(ay - by) == 1 then Brain.setEdge(S.map, a, b, true, true) end
+		end
+	end
+	-- ujung jalur server = arah EXIT; dipakai sebagai tujuan selama bola belum terlihat
+	local last = cells[#cells]
+	if type(last) == "number" and last >= 1 and last <= SIZE * SIZE and last % 1 == 0 then
+		S.hint = last
+		S.map.version += 1
+	end
+end
+
+local hooked, service = {}, nil
+local function hookService()
+	local m = ReplicatedStorage:FindFirstChild("MazeServiceClient", true)
+	if not (m and m:IsA("ModuleScript")) then return end
+	local ok, svc = pcall(require, m)
+	if not ok or type(svc) ~= "table" then return end
+	service = svc
+	local function wrap(name, observe)
+		local orig = rawget(svc, name)
+		if type(orig) ~= "function" then return end
+		local mine = function(self, ...)
+			if S.alive then
+				S.hookCalls += 1
+				safe("hook " .. name, observe, ...)
+			end
+			return orig(self, ...)
+		end
+		svc[name] = mine
+		hooked[#hooked + 1] = { name = name, orig = orig, mine = mine }
+	end
+	wrap("seen", onBuffer)
+	wrap("trail", function(round, first, rest)
+		if type(rest) ~= "table" then return end
+		local cells = table.clone(rest)
+		table.insert(cells, 1, first)
+		onServerPath(round, cells)
+	end)
+	wrap("guide", function(on, round, cells)
+		if on == true then onServerPath(round, cells) end
+	end)
+end
+
+local listened = {}
+local function listenRemote(r)
+	if listened[r] or not (r:IsA("RemoteEvent") or r.ClassName == "UnreliableRemoteEvent") then return end
+	listened[r] = true
+	connect(r.OnClientEvent, function(...)
+		for i = 1, select("#", ...) do
+			local a = select(i, ...)
+			local found = false
+			if typeof(a) == "buffer" then
+				found = onBuffer(a)
+			elseif type(a) == "table" then
+				for _, v in pairs(a) do
+					if typeof(v) == "buffer" and onBuffer(v) then found = true end
+				end
+			end
+			if found then S.remoteName = r.Name end
 		end
 	end)
 end
 
--- Mode C: scan sekitar (seperti script lama), bertahap: hanya menambah dinding baru
-local function updateScan(list, root)
-	if S.mode ~= "scan" then
-		resetMaze()
-		S.mode = "scan"
-	end
-	local seen, created = {}, 0
-	for _, w in ipairs(list) do
-		local k = Core.key(w.x, w.z, w.sx, w.sz) .. ":" .. math.floor((w.rot or 0) + 0.5)
-		seen[k] = true
-		if not scanKnown[k] and created < OPT.ScanCreatePerPoll then
-			scanKnown[k] = { f = wallRectFrame(w), x = w.x, z = w.z }
-			created += 1
+-- cadangan utama bila script dijalankan di tengah permainan: ambil tabel peta yang sudah dipegang game
+local function findContainer()
+	if not getgc then return end
+	S.scans += 1
+	local ok, all = pcall(getgc, true)
+	if not ok or type(all) ~= "table" then return end
+	for _, t in ipairs(all) do
+		if type(t) == "table" then
+			local good, is = pcall(Brain.isContainer, t)
+			if good and is then
+				S.container = t
+				return
+			end
 		end
 	end
-	local px, pz = root.Position.X - O.X, root.Position.Z - O.Z
-	local lim = (OPT.ScanRadius * 0.85) ^ 2
-	local total, missing = 0, 0
-	for k, e in pairs(scanKnown) do
-		if ((e.x - px) ^ 2 + (e.z - pz) ^ 2) < lim then
-			total += 1
-			if not seen[k] then missing += 1 end
+end
+
+local function readContainer()
+	if not S.container then
+		if os.clock() - S.lastScan >= OPT.ScanSecs then
+			S.lastScan = os.clock()
+			findContainer()
 		end
+		if not S.container then return end
 	end
-	if total >= 10 and missing / total >= 0.3 then
-		-- labirin berganti: buang semua dinding lama (yang jauh pun), gambar ulang bertahap
-		for _, e in pairs(scanKnown) do e.f:Destroy() end
-		scanKnown = {}
+	local record = Brain.pickRecord(S.container, S.round)
+	if record and not Brain.learnView(S.map, record.view, record.things) then
+		resetKnowledge()
+		Brain.learnView(S.map, record.view, record.things)
+	end
+end
+
+-- jejak: pindah ke sel tetangga = tidak ada dinding di antaranya
+local function sampleWalker(p, pos)
+	local cx, cy = Rules.cellAt(pos)
+	local height = pos.Y - O.Y
+	if not cx or height < 0 or height > 8 then
+		S.last[p] = nil
 		return
 	end
-	for k, e in pairs(scanKnown) do
-		if not seen[k] and ((e.x - px) ^ 2 + (e.z - pz) ^ 2) < lim then
-			e.f:Destroy()
-			scanKnown[k] = nil
-		end
+	local i, now = Brain.idx(cx, cy), os.clock()
+	local prev = S.last[p]
+	if prev and prev.i ~= i and now - prev.t < 0.4 then
+		local px, py = Brain.xy(prev.i)
+		if math.abs(px - cx) + math.abs(py - cy) == 1 then Brain.setEdge(S.map, prev.i, i, true, false) end
 	end
+	S.last[p] = { i = i, t = now }
 end
-
--- ===== menemukan dinding: folder MazeWalls, atau part berbentuk dinding di footprint, atau scan sekitar =====
-local function wallShape(part)
-	local s = part.Size
-	return math.abs(s.Y - HEIGHT) < 0.6 and math.abs(math.min(s.X, s.Z) - WALL) < 0.25
-end
-local function localOf(part)
-	local p, s = part.Position, part.Size
-	return { x = p.X - O.X, z = p.Z - O.Z, sx = s.X, sz = s.Z, rot = 0 }
-end
-
-local function gatherWallParts(root)
-	local folder = Workspace:FindFirstChild("MazeWalls")
-	local found = {}
-	if folder then
-		for _, p in ipairs(folder:GetDescendants()) do
-			if p:IsA("BasePart") then found[#found + 1] = localOf(p) end
-		end
-		return found, "folder"
-	end
-	if root then
-		local lx, lz = root.Position.X - O.X, root.Position.Z - O.Z
-		if lx > -60 and lx < TOTAL + 60 and lz > -60 and lz < TOTAL + 60 then
-			local params = OverlapParams.new()
-			params.FilterType = Enum.RaycastFilterType.Exclude
-			params.FilterDescendantsInstances = { lp.Character, navFolder }
-			local box = Workspace:GetPartBoundsInBox(
-				CFrame.new(O.X + TOTAL / 2, O.Y + HEIGHT / 2, O.Z + TOTAL / 2),
-				Vector3.new(TOTAL + 10, HEIGHT + 10, TOTAL + 10), params)
-			for _, p in ipairs(box) do
-				if p:IsA("BasePart") and wallShape(p) then found[#found + 1] = localOf(p) end
-			end
-		end
-	end
-	return found, "footprint"
-end
-
-local function scanNear(root)
-	local params = OverlapParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { lp.Character, navFolder }
-	local out = {}
-	local rootY = root.Position.Y
-	for _, part in ipairs(Workspace:GetPartBoundsInRadius(root.Position, OPT.ScanRadius, params)) do
-		if #out >= OPT.ScanMaxRects then break end
-		if part:IsA("BasePart") and not part:IsA("Terrain") and part.CanCollide then
-			local model = part:FindFirstAncestorOfClass("Model")
-			if not (model and model:FindFirstChildOfClass("Humanoid")) then
-				local cf, s = part.CFrame, part.Size
-				local R, U, L = cf.RightVector, cf.UpVector, cf.LookVector
-				local ex = math.abs(R.X) * s.X + math.abs(U.X) * s.Y + math.abs(L.X) * s.Z
-				local ey = math.abs(R.Y) * s.X + math.abs(U.Y) * s.Y + math.abs(L.Y) * s.Z
-				local ez = math.abs(R.Z) * s.X + math.abs(U.Z) * s.Y + math.abs(L.Z) * s.Z
-				local p = part.Position
-				local bottom, top = p.Y - ey / 2, p.Y + ey / 2
-				local span = math.max(ex, ez)
-				if bottom < rootY + 1.5 and top > rootY - 0.5 and ey >= OPT.ScanMinHeight and span >= 2 and span <= 200 then
-					local w, h, rot
-					if math.abs(U.Y) > 0.95 then
-						w, h, rot = s.X, s.Z, math.deg(math.atan2(R.Z, R.X))
-					else
-						w, h, rot = ex, ez, 0
-					end
-					out[#out + 1] = { x = p.X - O.X, z = p.Z - O.Z, sx = w, sz = h, rot = rot }
-				end
-			end
-		end
-	end
-	return out
-end
-
-local function signature(list)
-	local h = 0
-	for _, w in ipairs(list) do
-		h += math.floor(w.x * 10 + 0.5) * 31 + math.floor(w.z * 10 + 0.5) * 17
-			+ math.floor(w.sx * 10 + 0.5) * 7 + math.floor(w.sz * 10 + 0.5)
-	end
-	return ("%d:%d"):format(#list, h)
-end
-
-local function tryDetect(list)
-	local nowRound = Rules.round(Workspace:GetServerTimeNow())
-	local round, score = Core.detectRound(list, nowRound, OPT.RoundBack, OPT.RoundFwd)
-	S.bestRound, S.bestScore, S.nowRound = round, score, nowRound
-	if round and score >= OPT.DetectAccept and #list >= OPT.DetectMinParts then
-		setMaze(round)
-	else
-		setParts(list)
-	end
-end
-
-local function pollWalls(root)
-	local list, source = gatherWallParts(root)
-	if #list == 0 and opt.fallback then
-		list, source = scanNear(root), "scan"
-	end
-	S.source, S.listCount = source, #list
-	if source == "scan" then
-		if #list == 0 then
-			if S.mode then resetMaze("Tidak ada dinding di sekitar") end
-		else
-			updateScan(list, root)
-		end
-		S.sig, S.pending = nil, false
-		return
-	end
-	local sig = signature(list)
-	if sig ~= S.sig then
-		S.sig, S.sigAt, S.pending = sig, os.clock(), true
-		if #list == 0 and S.mode then resetMaze("Di luar labirin") end
-	end
-	if S.pending and #list > 0 and os.clock() - S.sigAt >= OPT.StableSecs then
-		S.pending = false
-		S.lastVerify = os.clock()
-		tryDetect(list)
-	elseif not S.pending and #list >= OPT.DetectMinParts then
-		-- pengaman tanpa tombol: cocokkan ulang bila round server sudah berganti atau belum pernah cocok
-		local nowRound = Rules.round(Workspace:GetServerTimeNow())
-		local stale = (S.mode == "exact" and S.round ~= nowRound) or S.mode == "parts"
-		if stale and os.clock() - S.lastVerify >= OPT.VerifySecs then
-			S.lastVerify = os.clock()
-			local round, score = Core.detectRound(list, nowRound, OPT.RoundBack, OPT.RoundFwd)
-			if round and score >= OPT.DetectAccept and (S.mode ~= "exact" or round ~= S.round) then
-				S.bestRound, S.bestScore = round, score
-				setMaze(round)
-			end
+local function sampleTrails()
+	local root = getRoot()
+	if root then sampleWalker(lp, root.Position) end
+	if not opt.learnOthers then return end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp then
+			local ch = p.Character
+			local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+			if hrp then sampleWalker(p, hrp.Position) end
 		end
 	end
 end
@@ -2768,32 +2959,39 @@ end
 local function addToggle(card, text, key, onChange)
 	UI.toggle(card, text, function() return opt[key] end, function()
 		opt[key] = not opt[key]
-		task.spawn(safe, text, onChange, opt[key])
+		if onChange then task.spawn(safe, text, onChange, opt[key]) end
 	end)
 end
 
 local targetButton, targetDot
 local function refreshTargetButton()
-	local t = S.targets[S.targetIdx]
-	targetButton.Text = "Target: " .. (t and t.name or "EXIT") .. "  (ketuk ganti)"
-	targetDot.BackgroundColor3 = t and t.color or OPT.ExitColor
+	local t = TARGETS[S.targetIdx]
+	targetButton.Text = "Target: " .. t.name .. "  (ketuk ganti)"
+	targetDot.BackgroundColor3 = t.color
 end
 local function setMapSize()
 	mapPx = opt.big and OPT.MapLarge or OPT.MapSmall
-	mapBox.Size = UDim2.fromOffset(mapPx + MAP_PAD * 2, MAP_HEAD + mapPx + 66 + MAP_PAD + S.statusExtra)
+	mapBox.Size = UDim2.fromOffset(mapPx + MAP_PAD * 2, MAP_HEAD + mapPx + STATUS_H + MAP_PAD + S.statusExtra)
 	holder.Size = UDim2.fromOffset(mapPx, mapPx)
 	statusBar.Position = UDim2.fromOffset(MAP_PAD, MAP_HEAD + mapPx + 4)
-	statusBar.Size = UDim2.fromOffset(mapPx, 64 + S.statusExtra)
-	S.lastU = nil
+	statusBar.Size = UDim2.fromOffset(mapPx, STATUS_H - 2 + S.statusExtra)
+	S.lastU, S.lastZoom = nil, nil
 end
 local function forceRoute()
-	S.cell = nil -- paksa hitung ulang di tick berikutnya
+	S.planKey, S.keep = nil, nil
 end
--- sakelar utama: mati = tidak ada minimap, jalur, penanda, maupun pemindaian
+-- sakelar utama: mati = tidak ada minimap, jalur, maupun penanda. Peta yang sudah dipelajari tetap disimpan.
 local function setNav(on)
-	resetMaze(on and "Mencari dinding labirin..." or "Navigasi labirin mati")
-	S.sig, S.pending, S.lastPoll, S.lastVerify = nil, false, -10, -1e9
-	S.lastU = nil
+	if on then
+		forceRoute()
+		S.lastScan, S.lastU = -1e9, nil
+	else
+		drawPath(nil)
+		clearChasePath()
+		clearBeacons()
+		for p in pairs(playerViews) do dropPlayerView(p) end
+		chaseMark.Visible = false
+	end
 	mapBox.Visible = on and opt.minimap
 end
 mapBox.Visible = false
@@ -2801,8 +2999,7 @@ mapBox.Visible = false
 local navCard = UI.card(page, "NAVIGASI")
 addToggle(navCard, "Navigasi Labirin", "nav", setNav)
 targetButton = addButton(navCard, "Target", "yellow", function()
-	if #S.targets == 0 then return end
-	S.targetIdx = S.targetIdx % #S.targets + 1
+	S.targetIdx = S.targetIdx % #TARGETS + 1
 	refreshTargetButton()
 	forceRoute()
 end)
@@ -2810,12 +3007,14 @@ targetDot = make("Frame", { Position = UDim2.new(0, 10, 0.5, -7), Size = UDim2.f
 UI.corner(targetDot, 7)
 UI.stroke(targetDot, Theme.text, 1)
 addToggle(navCard, "Jalur ke target", "path", function() forceRoute() end)
-addToggle(navCard, "Penanda Exit/Mutiara", "beacons", function(on)
-	for _, b in ipairs(S.beacons) do b.gui.Enabled = on end
+addToggle(navCard, "Penanda Bola/Pemain", "beacons", function(on)
+	for _, b in pairs(S.beacons) do b.gui.Enabled = on end
+	for _, v in pairs(playerViews) do v.gui.Enabled = on end
 end)
 addToggle(navCard, "Radar Pocong", "pocong", function(on)
 	layerPocong.Visible = on
 end)
+addToggle(navCard, "Pelajari jejak pemain lain", "learnOthers")
 addButton(navCard, "📍 Tandai / hapus buntu di sini", "soft", toggleMark)
 
 local chaseCard = UI.card(page, "SUSUL PEMAIN")
@@ -2829,8 +3028,8 @@ local chaseInfo = UI.status(chaseCard, 74)
 refreshChaseUi = function()
 	local list = S.chaseList or {}
 	local txt
-	if not S.rec then
-		txt = "Susul pemain (menunggu labirin terdeteksi)"
+	if not opt.nav then
+		txt = "Susul pemain (nyalakan Navigasi dulu)"
 	elseif S.chase then
 		txt = "Susul: " .. playerName(S.chase) .. "  (ketuk ganti)"
 	elseif #list == 0 then
@@ -2846,8 +3045,8 @@ refreshChaseUi = function()
 		local rows = { "Pemain di labirin:" }
 		for i, e in ipairs(list) do
 			if i > 3 then rows[#rows + 1] = ("+%d lainnya"):format(#list - 3) break end
-			local steps = (e.steps and e.steps >= 0) and tostring(e.steps) or "?"
-			rows[#rows + 1] = ("%s%s — %s langkah"):format(e.player == S.chase and "🟡 " or "• ", e.name, steps)
+			local steps = e.steps and (tostring(e.steps) .. " langkah") or "jalur belum lengkap"
+			rows[#rows + 1] = ("%s%s — %s"):format(e.player == S.chase and "🟡 " or "• ", e.name, steps)
 		end
 		info = table.concat(rows, "\n")
 	end
@@ -2863,9 +3062,34 @@ addToggle(mapCard, "Ikuti pemain", "follow", function() S.lastU = nil end)
 local viewCard = UI.card(page, "PANDANGAN")
 addToggle(viewCard, "Third person", "third", applyThird)
 addToggle(viewCard, "Terang (kurangi gelap/kabut)", "bright", applyBright)
+
+local diagCard = UI.card(page, "DIAGNOSA")
+local diagBox
+addButton(diagCard, "Salin laporan diagnosa", "soft", function()
+	local count = 0
+	for _ in pairs(S.pocongs) do count += 1 end
+	local things = {}
+	for kind, cell in pairs(S.map.things) do
+		local x, y = Brain.xy(cell)
+		things[#things + 1] = ("kind %d @ %d,%d"):format(kind, x, y)
+	end
+	local report = table.concat({
+		("getgc: %s, pindai %d, tabel game %s"):format(getgc and "ada" or "TIDAK ADA", S.scans, S.container and "ketemu" or "belum"),
+		("hook MazeServiceClient: %d fungsi, dipanggil %d"):format(#hooked, S.hookCalls),
+		("paket seen: %d, remote: %s"):format(S.packets, tostring(S.remoteName)),
+		("sel diketahui: %d, pocong: %d"):format(S.map.cells, count),
+		"petunjuk jalur server: " .. (S.hint and "pernah diterima" or "belum"),
+		"bola: " .. (#things > 0 and table.concat(things, "; ") or "belum ada"),
+		"error: " .. tostring(S.lastErr),
+	}, "\n")
+	diagBox.Text = report
+	if setclipboard then pcall(setclipboard, report) end
+end)
+diagBox = UI.status(diagCard, 96)
+diagBox.Text = "Tekan tombol saat di dalam labirin bila ada yang tidak muncul."
 refreshTargetButton()
 
--- ===== loop: peta (cepat), sel/jalur/status (sedang), poll labirin dan opsi (lambat) =====
+-- ===== loop: peta (cepat), sel/jalur/status (sedang) =====
 local function hintText(pts, root)
 	if not pts or #pts < 2 then return "" end
 	local a, b = pts[1], pts[2]
@@ -2887,87 +3111,51 @@ local function hintText(pts, root)
 	return ("%s, %d sel"):format(dir, n)
 end
 
--- dipanggil tiap tik sedang (0.25 dtk) saat labirin terdeteksi
-local function chaseStep(root)
+local function chaseStep(root, myIdx)
 	S.chaseList = playersInMaze()
 	if S.chase and S.chase.Parent == nil then S.chase = nil end -- pemain keluar dari game
 	local lines = {}
 	S.chaseLines = lines
-	-- satu BFS dari sel kita setiap kita pindah sel: dipakai untuk jalur dan jumlah langkah semua pemain
-	if S.cell then
-		local myIdx = S.cell.x + S.cell.y * SIZE + 1
-		if S.chaseMeIdx ~= myIdx or S.chaseMeRound ~= S.round then
-			S.chaseDistMe = Core.distancesFrom(S.rec.maze, S.cell.x, S.cell.y)
-			S.chaseMeIdx, S.chaseMeRound = myIdx, S.round
-			S.chaseKey = nil
-		end
-	end
+	local dist = myIdx and Brain.flood(S.map, myIdx)
 	local sel
 	for _, e in ipairs(S.chaseList) do
-		if S.chaseDistMe then e.steps = S.chaseDistMe[e.x + e.y * SIZE + 1] end
+		if dist then e.steps = dist[Brain.idx(e.x, e.y)] end
 		if e.player == S.chase then sel = e end
 	end
-	if sel and S.chaseDistMe then
-		local key = S.chaseMeIdx .. ":" .. sel.x .. ":" .. sel.y
-		if S.chaseKey ~= key then -- kita atau pemain itu pindah sel: hitung dan gambar ulang
+	if sel and myIdx then
+		local goal = Brain.idx(sel.x, sel.y)
+		local key = myIdx .. ":" .. goal .. ":" .. S.map.version
+		if S.chaseKey ~= key then
+			local plan = Brain.plan(S.map, myIdx, goal)
+			clearChasePath()
 			S.chaseKey = key
-			local _, rev = Core.route(S.rec.maze, S.chaseDistMe, sel.x, sel.y) -- dari pemain itu menuju kita
-			local pts = {}
-			for i = #rev, 1, -1 do pts[#pts + 1] = rev[i] end -- balik: mulai dari kita
-			S.chasePts = pts
-			drawChase(pts)
-			trimChase(root)
+			S.chasePts = Brain.corners(plan.path)
+			S.chaseComplete = plan.complete
+			S.chaseHead = drawRoute(S.chasePts, layerChase, chaseFolder, OPT.ChaseColor, OPT.ChaseColor, 0.16, CHASE_T)
+			trim(S.chaseHead, root)
 		end
 		chaseMark.Position = UDim2.fromScale((sel.pos.X - O.X) / TOTAL, (sel.pos.Z - O.Z) / TOTAL)
 		chaseMark.Visible = true
-		lines[1] = ("🟡 %s: %s langkah"):format(sel.name, (sel.steps and sel.steps >= 0) and tostring(sel.steps) or "?")
+		lines[1] = ("🟡 %s: %s"):format(sel.name, sel.steps and (sel.steps .. " langkah") or "jalur sebagian")
 		lines[2] = hintText(S.chasePts, root)
 	else
 		if S.chasePts or S.chaseKey then clearChasePath() end
 		chaseMark.Visible = false
-		if sel then
-			lines[1] = "🟡 " .. sel.name .. ": menghitung jalur..."
-		elseif S.chase then
-			lines[1] = "🟡 " .. playerName(S.chase) .. ": tidak di labirin"
-		end
+		if S.chase then lines[1] = "🟡 " .. playerName(S.chase) .. ": tidak di labirin" end
 	end
 	setStatusExtra(S.chase and CHASE_EXTRA or 0)
-	if refreshChaseUi then refreshChaseUi() end
-end
-local function chaseIdle()
-	if S.chaseList and #S.chaseList > 0 then S.chaseList = {} end
-	S.chaseLines = {}
-	if S.chasePts or S.chaseKey then clearChasePath() end
-	chaseMark.Visible = false
-	setStatusExtra(0)
-	if refreshChaseUi then refreshChaseUi() end
+	refreshChaseUi()
 end
 
 local function fast()
+	checkRound()
+	sampleTrails()
 	local root = getRoot()
 	if not root then return end
-	if S.mode == "exact" then trimPath(root); trimChase(root) end
-	if S.rec and Pocong then
-		local elapsed = Workspace:GetServerTimeNow() - S.round * Cfg.ROUND
-		local nearest
-		for i, route in ipairs(S.pocongRoutes) do
-			local ok, pos = pcall(Pocong.place, route, elapsed)
-			local dot = pocongDots[i]
-			if ok and typeof(pos) == "Vector3" then
-				if dot then
-					dot.Position = UDim2.fromScale((pos.X - O.X) / TOTAL, (pos.Z - O.Z) / TOTAL)
-					dot.Visible = true
-				end
-				local ddx, ddz = pos.X - root.Position.X, pos.Z - root.Position.Z
-				local d = math.sqrt(ddx * ddx + ddz * ddz)
-				if not nearest or d < nearest then nearest = d end
-			elseif dot then
-				dot.Visible = false
-			end
-		end
-		S.nearestPocong = nearest
-	end
-	if not opt.minimap or not S.mode then return end
+	trim(S.head, root)
+	trim(S.chaseHead, root)
+	stepPocongs(root)
+	if not opt.minimap then return end
 	local u, v = (root.Position.X - O.X) / TOTAL, (root.Position.Z - O.Z) / TOTAL
 	local look = root.CFrame.LookVector
 	playerMark.Position = UDim2.fromScale(u, v)
@@ -2988,55 +3176,65 @@ end
 
 local function medium()
 	local root = getRoot()
-	if root and os.clock() - S.lastPoll >= 1 then
-		S.lastPoll = os.clock()
-		safe("poll", pollWalls, root)
-	end
-	if not root or S.mode ~= "exact" or not S.rec then
-		local t
-		if S.mode == "parts" then
-			t = ("Mode B: %d dinding nyata, round tidak cocok (skor %.2f). Tanpa jalur."):format(S.listCount, S.bestScore or 0)
-		elseif S.mode == "scan" then
-			t = ("Mode C: scan sekitar, %d dinding. Tanpa jalur."):format(S.listCount)
-		else
-			t = S.err and ("⚠ " .. S.err) or S.msg
-		end
-		if S.lastErr then t = t .. "\nERR " .. S.lastErr end
-		chaseIdle()
-		statusBar.Text = t
+	local cx, cy
+	if root then cx, cy = Rules.cellAt(root.Position) end
+	if not cx then
+		S.cell = nil
+		drawPath(nil)
+		S.planKey = nil
+		clearChasePath()
+		chaseMark.Visible = false
+		statusBar.Text = "Di luar labirin" .. (S.lastErr and ("\nERR " .. S.lastErr) or "")
 		return
 	end
-	local cx, cy = Rules.cellAt(root.Position)
-	if cx and (not S.cell or S.cell.x ~= cx or S.cell.y ~= cy) then
-		S.cell = { x = cx, y = cy }
-		local idx = cx + cy * SIZE + 1
-		if OPT.ShowFootprints then markVisited(idx, cx, cy) end
-		local dist = getDist(S.targetIdx)
-		local _, pts = Core.route(S.rec.maze, dist, cx, cy)
-		S.hintPts = pts
-		drawPath(pts) -- digambar ulang tiap pindah sel: hanya jalur ke depan
-		trimPath(root)
+	local myIdx = Brain.idx(cx, cy)
+	S.cell = { x = cx, y = cy }
+	if OPT.ShowFootprints then markVisited(myIdx, cx, cy) end
+	safe("data", readContainer)
+	safe("bola", readOrbs)
+	updateWalls()
+	syncBeacons()
+	local target = TARGETS[S.targetIdx]
+	local goal = S.map.things[target.kind]
+	local viaHint = false
+	if not goal and target.kind == 0 and S.hint and not S.map.cell[S.hint] then
+		goal, viaHint = S.hint, true
 	end
-	-- label penanda
-	for i, b in ipairs(S.beacons) do
-		local t = S.targets[i]
+	local key = myIdx .. ":" .. S.map.version .. ":" .. S.targetIdx
+	if key ~= S.planKey then
+		S.planKey = key
+		local plan = Brain.plan(S.map, myIdx, goal, S.keep)
+		S.plan, S.keep = plan, plan.frontier
+		S.hintPts = Brain.corners(plan.path)
+		drawPath(S.hintPts)
+		trim(S.head, root)
+	end
+	for i, b in pairs(S.beacons) do
 		local d = (root.Position - b.part.Position).Magnitude
-		b.label.Text = ("%s%s\n%d st"):format(i == S.targetIdx and "▶ " or "", t.name, math.floor(d))
+		b.label.Text = ("%s%s\n%d st"):format(i == S.targetIdx and "▶ " or "", TARGETS[i].name, math.floor(d))
 	end
-	chaseStep(root)
+	chaseStep(root, myIdx)
+	syncPlayers(S.chaseList, root)
 	-- status
 	local lines = {}
-	local t = S.targets[S.targetIdx]
-	if S.cell and t then
-		local steps = getDist(S.targetIdx)[S.cell.x + S.cell.y * SIZE + 1]
-		lines[1] = ("▶ %s: %s langkah"):format(t.name, (steps and steps >= 0) and tostring(steps) or "?")
-		lines[2] = hintText(S.hintPts, root)
+	local plan = S.plan
+	if viaHint and #plan.path > 1 then
+		lines[1] = ("⭐ Petunjuk jalur dari game: %d langkah"):format(#plan.path - 1)
+	elseif S.map.cells == 0 then
+		lines[1] = "⚠ Data peta server belum diterima"
+	elseif plan.mode == "exact" then
+		lines[1] = ("▶ %s: %d langkah"):format(target.name, #plan.path - 1)
+	elseif plan.mode == "toward" then
+		lines[1] = ("▶ %s terlihat, jalur belum lengkap"):format(target.name)
+	elseif plan.mode == "explore" then
+		lines[1] = ("🔎 Mencari %s: jelajah %d langkah"):format(target.name, #plan.path - 1)
 	else
-		lines[1] = "Berdiri di dalam sel labirin"
+		lines[1] = ("%s tidak ditemukan di area ini"):format(target.name)
 	end
+	lines[2] = hintText(S.hintPts, root)
 	for _, cl in ipairs(S.chaseLines) do lines[#lines + 1] = cl end
 	local shiftIn = (S.round + 1) * Cfg.ROUND - Workspace:GetServerTimeNow()
-	local l3 = "Shift " .. Rules.clock(math.max(0, shiftIn))
+	local l3 = ("Peta %d%% | Shift %s"):format(math.floor(S.map.cells * 100 / (SIZE * SIZE)), Rules.clock(math.max(0, shiftIn)))
 	if S.nearestPocong then
 		l3 = l3 .. ((S.nearestPocong < OPT.PocongWarn) and (" | ⚠ POCONG " .. math.floor(S.nearestPocong) .. " st")
 			or (" | pocong " .. math.floor(S.nearestPocong) .. " st"))
@@ -3046,10 +3244,18 @@ local function medium()
 	statusBar.Text = table.concat(lines, "\n")
 end
 
-local function slow()
-	if opt.bright then applyBright(true) end
-	if opt.third then applyThird(true) end
-end
+-- ===== sambungan dipasang sejak awal agar paket tidak terlewat walau navigasi belum dinyalakan =====
+clearWalls()
+S.round = nowRound()
+safe("hook", hookService)
+safe("remote", function()
+	for _, d in ipairs(ReplicatedStorage:GetDescendants()) do listenRemote(d) end
+	connect(ReplicatedStorage.DescendantAdded, function(d) safe("remote", listenRemote, d) end)
+end)
+connect(Players.PlayerRemoving, function(p)
+	S.last[p] = nil
+	dropPlayerView(p)
+end)
 
 task.spawn(function()
 	local lastMed, lastSlow = 0, 0
@@ -3057,9 +3263,13 @@ task.spawn(function()
 		local now = os.clock()
 		if opt.nav then
 			safe("fast", fast)
-			if now - lastMed >= 0.25 then safe("medium", medium); lastMed = now end
+			if now - lastMed >= 0.2 then safe("medium", medium); lastMed = now end
 		end
-		if now - lastSlow >= 1 then safe("slow", slow); lastSlow = now end
+		if now - lastSlow >= 1 then
+			lastSlow = now
+			if opt.third then safe("third", applyThird, true) end
+		end
+		if opt.bright then safe("bright", applyBright, true) end
 		task.wait(0.1)
 	end
 end)
@@ -3068,9 +3278,11 @@ end)
 cleanup = function()
 	if not S.alive then return end
 	S.alive = false
-	S.detectToken += 1
-	S.mapToken += 1
 	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	for _, h in ipairs(hooked) do
+		-- kembalikan hanya bila belum ditimpa pihak lain
+		if rawget(service, h.name) == h.mine then service[h.name] = h.orig end
+	end
 	pcall(applyThird, false)
 	pcall(applyBright, false)
 	pcall(function() navFolder:Destroy() end)
@@ -3885,6 +4097,265 @@ return true
 end
 
 -- ===================================================================
+-- TAG JESTHUB: logo melayang di atas kepala sesama pengguna script.
+-- Klien Roblox tidak bisa saling melihat script, jadi tiap pengguna melapor
+-- ke Firebase Realtime Database (PRESENCE_URL). Role orang lain TIDAK dibaca
+-- dari database, melainkan dari whitelist, sehingga tidak bisa dipalsukan.
+-- ===================================================================
+local function startTag(UI, page)
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+if env.JestTagCleanup then pcall(env.JestTagCleanup) end
+
+local READ_SECS = 1 -- jeda baca daftar: pengguna baru terdeteksi dalam kira-kira 1-2 detik
+local SEND_SECS = 2 -- jeda lapor posisi
+local HANG_SECS = 8 -- permintaan yang lebih lama dari ini tidak lagi ditunggu
+local EXPIRE_SECS = 15 -- laporan lebih tua dari ini dianggap sudah keluar
+local STYLE = {
+	Basic = { text = "BASIC", size = 40, ring = Color3.fromRGB(190, 190, 190), thick = 2, back = Color3.fromRGB(245, 245, 245) },
+	Premium = { text = "⭐ PREMIUM", size = 48, ring = Color3.fromRGB(255, 202, 24), thick = 4, back = Color3.fromRGB(255, 243, 196) },
+	Owner = { text = "👑 OWNER", size = 58, ring = Color3.fromRGB(235, 40, 90), thick = 5, back = Color3.fromRGB(60, 20, 70) },
+}
+
+local send = (syn and syn.request) or (http and http.request) or request or http_request
+	or (fluxus and fluxus.request) or (krnl and krnl.request)
+local base = (string.gsub(PRESENCE_URL, "/+$", ""))
+if base == "" or not send then return true end -- URL kosong atau executor tanpa request()
+
+local alive = true
+local present = {} -- [userId] = { pos = Vector3 }
+local tags = {} -- [userId] = { gui, label, anchor, tier }
+local room = base .. "/jesthub/" .. (game.JobId ~= "" and game.JobId or "studio")
+local mine = room .. "/" .. lp.UserId .. ".json"
+
+local holderGui = lp:WaitForChild("PlayerGui") -- BillboardGui hanya bisa diklik andal dari PlayerGui
+local folder = Instance.new("Folder")
+folder.Name = "JestTagAnchors"
+folder.Parent = Workspace
+
+local function finite(n) -- koordinat
+	return type(n) == "number" and n == n and math.abs(n) < 1e6
+end
+local function validTime(n) -- detik epoch Unix (sekitar 1,8 miliar), jadi batasnya beda dari koordinat
+	return type(n) == "number" and n > 0 and n < 1e11
+end
+local function rootOf(player)
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if root and root:IsDescendantOf(Workspace) then return root end
+	return nil
+end
+local function call(method, url, body)
+	local ok, res = pcall(send, {
+		Url = url, Method = method, Body = body, Headers = { ["Content-Type"] = "application/json" },
+	})
+	if not ok then return nil, tostring(res) end
+	if not res or (res.StatusCode and res.StatusCode >= 300) then
+		return nil, "status " .. tostring(res and res.StatusCode)
+	end
+	return res.Body or ""
+end
+
+-- Owner bisa menyembunyikan diri: posisinya tidak dikirim sama sekali, tapi tetap membaca yang lain.
+-- Pilihan disimpan, jadi tetap tersembunyi setelah script dijalankan ulang.
+local hideFile = "jesthub_sembunyi_" .. lp.UserId .. ".txt"
+local hidden = false
+if Role.tier == "Owner" then
+	pcall(function() hidden = isfile(hideFile) and readfile(hideFile) == "1" end)
+end
+if hidden then task.spawn(call, "DELETE", mine) end
+
+local function teleportTo(userId)
+	local target = Players:GetPlayerByUserId(userId)
+	local me = rootOf(lp)
+	local info = present[userId]
+	if not target or not me or not info then return end
+	local theirs = rootOf(target)
+	local goal
+	if theirs then
+		goal = theirs.CFrame * CFrame.new(0, 0, 3) -- tepat di belakangnya
+	else
+		goal = CFrame.new(info.pos + Vector3.new(0, 3, 0)) -- karakternya belum dimuat klien: pakai posisi laporan
+		pcall(function() lp:RequestStreamAroundAsync(info.pos) end)
+	end
+	local ch = lp.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if hum and hum.SeatPart then
+		hum.Sit = false
+		task.wait(0.1)
+	end
+	me.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+	ch:PivotTo(goal)
+end
+
+local lastTeleport = 0
+local function makeTag(userId, tier)
+	local st = STYLE[tier]
+	local bb = make("BillboardGui", {
+		Name = "JestTag", Size = UDim2.fromOffset(150, st.size + 34), AlwaysOnTop = true, Active = true,
+		LightInfluence = 0, MaxDistance = math.huge, ResetOnSpawn = false,
+		StudsOffsetWorldSpace = Vector3.new(0, 5, 0),
+	}, nil)
+	local btn = make("TextButton", {
+		AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 3), Size = UDim2.fromOffset(st.size, st.size),
+		BackgroundColor3 = st.back, Text = "JH", TextSize = 14, Font = Enum.Font.GothamBlack, TextColor3 = st.ring,
+		BorderSizePixel = 0, Active = true,
+	}, bb)
+	corner(btn, st.size // 2)
+	stroke(btn, st.ring, st.thick)
+	local img = make("ImageLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit,
+	}, btn)
+	corner(img, st.size // 2)
+	loadRemoteImage(img, LOGO_URL)
+	local text = make("TextLabel", {
+		Position = UDim2.fromOffset(0, st.size + 7), Size = UDim2.new(1, 0, 0, 27), BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = st.ring, TextStrokeTransparency = 0,
+		TextStrokeColor3 = Color3.new(0, 0, 0), Text = st.text,
+	}, bb)
+	btn.Activated:Connect(function()
+		if os.clock() - lastTeleport < 1 then return end
+		lastTeleport = os.clock()
+		pcall(teleportTo, userId)
+	end)
+	bb.Parent = holderGui
+	return { gui = bb, label = text, tier = tier }
+end
+
+local function dropTag(userId)
+	local t = tags[userId]
+	if not t then return end
+	t.gui:Destroy()
+	if t.anchor then t.anchor:Destroy() end
+	tags[userId] = nil
+end
+
+local function draw()
+	local me = rootOf(lp)
+	for userId in pairs(tags) do
+		if not present[userId] or not Players:GetPlayerByUserId(userId) then dropTag(userId) end
+	end
+	for userId, info in pairs(present) do
+		local player = Players:GetPlayerByUserId(userId)
+		if player then
+			local tier = Role.tierOf(player.Name)
+			if tier then
+				local t = tags[userId]
+				if t and (t.tier ~= tier or not t.gui.Parent) then dropTag(userId); t = nil end
+				if not t then
+					t = makeTag(userId, tier)
+					tags[userId] = t
+				end
+				local root = rootOf(player)
+				local at = root
+				if not root then
+					-- karakter di luar jangkauan streaming: tempelkan logo di posisi yang dilaporkan
+					if not t.anchor then
+						t.anchor = make("Part", {
+							Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+							Transparency = 1, Size = Vector3.new(0.2, 0.2, 0.2),
+						}, folder)
+					end
+					t.anchor.Position = info.pos
+					at = t.anchor
+				end
+				if t.gui.Adornee ~= at then t.gui.Adornee = at end
+				local label = STYLE[tier].text .. "\n" .. player.DisplayName
+				if me then label ..= (" · %d st"):format(math.floor((at.Position - me.Position).Magnitude)) end
+				if t.label.Text ~= label then t.label.Text = label end
+			end
+		end
+	end
+end
+
+local function report()
+	local root = rootOf(lp)
+	if hidden or not root then return end
+	local p = root.Position
+	call("PUT", mine, HttpService:JSONEncode({ t = Workspace:GetServerTimeNow(), x = p.X, y = p.Y, z = p.Z }))
+	if hidden then call("DELETE", mine) end -- sakelar dinyalakan saat laporan ini masih terkirim
+end
+
+local newest = 0 -- nomor permintaan baca terakhir yang hasilnya dipakai
+local function sync(number)
+	local body = call("GET", room .. ".json")
+	if not body then return end
+	local data = HttpService:JSONDecode(body)
+	if not alive or number < newest then return end -- balasan lama yang datang terlambat
+	newest = number
+	local now = Workspace:GetServerTimeNow()
+	local found, unknown = {}, false
+	if type(data) == "table" then
+		for key, v in pairs(data) do
+			local userId = tonumber(key)
+			local player = userId and userId ~= lp.UserId and Players:GetPlayerByUserId(userId)
+			if player and type(v) == "table" and validTime(v.t) and finite(v.x) and finite(v.y) and finite(v.z)
+				and math.abs(now - v.t) <= EXPIRE_SECS then
+				found[userId] = { pos = Vector3.new(v.x, v.y, v.z) }
+				if not Role.tierOf(player.Name) then unknown = true end
+			end
+		end
+	end
+	present = found
+	if unknown then task.spawn(Role.refresh) end -- pelanggan yang baru ditambahkan ke whitelist
+end
+
+-- kirim dan baca berjalan sendiri-sendiri; satu permintaan lambat tidak menahan yang lain
+local function every(secs, work)
+	task.spawn(function()
+		local busySince, number = nil, 0
+		while alive do
+			if not busySince or os.clock() - busySince >= HANG_SECS then
+				busySince, number = os.clock(), number + 1
+				local current = number
+				task.spawn(function()
+					work(current)
+					if current == number then busySince = nil end
+				end)
+			end
+			task.wait(secs)
+		end
+	end)
+end
+every(SEND_SECS, function() pcall(report) end)
+every(READ_SECS, function(number) pcall(sync, number) end)
+lp.CharacterAdded:Connect(function(ch)
+	if alive and ch:WaitForChild("HumanoidRootPart", 10) then pcall(report) end
+end)
+task.spawn(function()
+	while alive do
+		pcall(draw)
+		task.wait(0.2)
+	end
+end)
+
+if Role.tier == "Owner" then
+	local card = UI.card(page, "KHUSUS OWNER")
+	UI.toggle(card, "Hide Tag", function() return hidden end, function()
+		hidden = not hidden
+		pcall(function() writefile(hideFile, hidden and "1" or "0") end)
+		if hidden then task.spawn(call, "DELETE", mine) else task.spawn(report) end
+	end)
+end
+
+env.JestTagCleanup = function()
+	if not alive then return end
+	alive = false
+	task.spawn(function()
+		task.wait(1) -- beri waktu laporan yang sedang terkirim, agar tidak menghidupkan data lagi
+		call("DELETE", mine)
+	end)
+	for userId in pairs(tags) do dropTag(userId) end
+	pcall(function() folder:Destroy() end)
+	env.JestTagCleanup = nil
+end
+return true
+end
+
+-- ===================================================================
 -- MULAI DAN PENUTUPAN
 -- ===================================================================
 env.JestHubCleanup = function()
@@ -3893,6 +4364,7 @@ env.JestHubCleanup = function()
 	if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 	if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
 	if env.HuntCleanup then pcall(env.HuntCleanup) end
+	if env.JestTagCleanup then pcall(env.JestTagCleanup) end
 	for _, c in ipairs(hubConnections) do pcall(function() c:Disconnect() end) end
 	pcall(function() gui:Destroy() end)
 	env.JestHubCleanup = nil
@@ -3907,6 +4379,7 @@ local function start(name, page, fn, ...)
 		if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 		if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
 		if env.HuntCleanup then pcall(env.HuntCleanup) end
+		if env.JestTagCleanup then pcall(env.JestTagCleanup) end
 		return
 	end
 	if ok and result then return end
@@ -3991,10 +4464,6 @@ local function startProfile(UI, page)
 		end
 	end)
 
-	if Role.error then
-		UI.status(card, 46).Text = "Catatan whitelist: " .. Role.error
-	end
-
 	UI.place(card, label(nil, {
 		Size = UDim2.new(1, 0, 0, 16), Text = AUTHOR_WATERMARK, TextSize = 10,
 		TextColor3 = Theme.textMuted, TextXAlignment = Enum.TextXAlignment.Center,
@@ -4006,6 +4475,7 @@ task.spawn(start, "MANCING", fishPage, startFishing)
 task.spawn(start, "LABIRIN", mazePage, startMaze)
 task.spawn(start, "HUNTING", huntPage, startHunting)
 task.spawn(start, "PROFIL", profilePage, startProfile)
+task.spawn(start, "TAG", profilePage, startTag)
 
 task.spawn(function()
 	while UI.alive do
