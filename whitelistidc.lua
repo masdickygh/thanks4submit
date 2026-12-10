@@ -27,7 +27,7 @@ return {
 		"patricia_onna1",
 	},
 	Basic = {
-		"qwerlorem6969",
+		"bannedmeplsTalonHAHA",
 		"",
 		"",
 	},
