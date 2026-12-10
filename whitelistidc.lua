@@ -1,34 +1,4500 @@
--- Whitelist IDC
--- Upload file ini apa adanya ke:
---   https://raw.githubusercontent.com/masdickygh/thanks4submit/refs/heads/main/whitelistidc.lua
--- JestHUB mengambil file ini lewat HTTP setiap kali di-execute (loadstring),
--- jadi format baris "return { ... }" di bawah ini HARUS tetap sama persis.
---
--- Username dicocokkan TANPA peduli huruf besar/kecil (case-insensitive) dan
--- harus sama persis dengan username Roblox (bukan Display Name).
--- Urutan cek: Owner, lalu Premium, lalu Basic (satu username hanya dihitung
--- di tier tertinggi kalau tercantum di lebih dari satu daftar).
---
--- PENTING: username yang TIDAK ADA di ketiga daftar di bawah akan dianggap
--- tidak terdaftar, dan script akan mencoba menghentikan sesi orang itu
--- (lihat catatan Player:Kick di IndoCamp_HUB.lua). Jadi setiap orang yang
--- boleh pakai JestHUB -- termasuk yang paling rendah aksesnya -- WAJIB ada
--- di salah satu dari ketiga daftar ini, minimal di Basic.
+--[[
+  JestHUB - IndoCamp (Delta, mobile)
+  Gabungan Fish Autopilot v4 + Maze Navigator + tab Profil, dengan role
+  (Free/Premium/Owner) yang diperiksa dari whitelist jarak jauh sebelum GUI dibangun.
+  Logika fitur lama (mancing, labirin, jual, dsb.) TIDAK diubah; yang ditambah
+  hanya branding, tab Profil, dan gerbang role di sekitar modul Labirin.
+  Tab Hunting (ESP, aim assist, prioritas bidik, crosshair) ditambahkan: khusus Premium/Owner.
+  STATUS: diuji dengan mock di Luau CLI. Di dalam game, BELUM diuji.
+]]
 
-return {
-	Owner = {
-		"cipowu",
-		"wtfjester",
-		"",
-	},
-	Premium = {
-		"jesterlikeyou",
-		"qwerlorem6969",
-		"patricia_onna1",
-	},
-	Basic = {
-		"bannedmeplsTalonHAHA",
-		"",
-		"",
-	},
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+-- Tanpa console sama sekali: print/warn dibayangi jadi no-op di sini. Karena
+-- Luau mencari variabel secara leksikal, SETIAP pemanggilan print(...)/warn(...)
+-- di bawah ini (termasuk di dalam fungsi bersarang manapun) ikut terbayangi dan
+-- diam, tanpa perlu mengubah satu per satu baris logging yang sudah ada.
+-- Ini TIDAK mengubah logika apa pun -- print/warn yang ada sebelumnya memang
+-- cuma untuk diagnosa, bukan bagian dari alur program.
+local print, warn = function() end, function() end
+
+-- tutup hub atau script terpisah yang masih berjalan
+if env.JestHubCleanup then pcall(env.JestHubCleanup) end
+if env.CipowHubCleanup then pcall(env.CipowHubCleanup) end -- nama lama, jaga kompatibilitas kalau masih tertinggal
+if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
+if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
+if env.HuntCleanup then pcall(env.HuntCleanup) end
+if env.JestTagCleanup then pcall(env.JestTagCleanup) end
+if env.RitmadaHunt and env.RitmadaHunt.unload then pcall(env.RitmadaHunt.unload) end -- script Hunting terpisah versi lama
+
+-- ===================================================================
+-- PENYAMARAN STRING (BUKAN enkripsi asli): nama brand, url logo, dan url
+-- whitelist disimpan sebagai kode byte supaya tidak langsung kebaca lewat
+-- Ctrl+F/grep di file sumber ini. Ini mempersulit rebrand/klaim asal-asalan,
+-- TAPI tidak melindungi dari siapa pun yang mau menjalankan file ini dan
+-- membaca nilai `AUTHOR_WATERMARK`/`LOGO_URL`/`WHITELIST_URL` saat runtime.
+-- Perlindungan sungguhan terhadap decoder/pencuri source tetap butuh
+-- di-compile atau di-obfuscate ulang di luar sini (lihat catatan status
+-- di akhir balasan untuk apa yang BISA dan TIDAK BISA saya jamin).
+-- ===================================================================
+local function unveil(bytes)
+	local chars = table.create(#bytes)
+	for i = 1, #bytes do chars[i] = string.char(bytes[i]) end
+	return table.concat(chars)
+end
+local AUTHOR_WATERMARK = unveil({74,101,115,116,72,85,66})
+local LOGO_URL = unveil({104,116,116,112,115,58,47,47,114,97,119,46,103,105,116,104,117,98,117,115,101,114,99,111,110,116,101,110,116,46,99,111,109,47,109,97,115,100,105,99,107,121,103,104,47,109,97,115,100,105,99,107,121,103,104,46,103,105,116,104,117,98,46,105,111,47,114,101,102,115,47,104,101,97,100,115,47,109,97,105,110,47,112,114,111,111,102,47,108,111,103,111,115,97,121,97,46,112,110,103})
+local WHITELIST_URL = unveil({104,116,116,112,115,58,47,47,114,97,119,46,103,105,116,104,117,98,117,115,101,114,99,111,110,116,101,110,116,46,99,111,109,47,109,97,115,100,105,99,107,121,103,104,47,116,104,97,110,107,115,52,115,117,98,109,105,116,47,114,101,102,115,47,104,101,97,100,115,47,109,97,105,110,47,119,104,105,116,101,108,105,115,116,105,100,99,46,108,117,97})
+-- URL Firebase Realtime Database untuk tag sesama pengguna, contoh bentuk:
+-- "https://NAMA-PROJECT-default-rtdb.REGION.firebasedatabase.app". Kosong = fitur tag mati.
+local PRESENCE_URL = "https://nametagidcscript-default-rtdb.asia-southeast1.firebasedatabase.app"
+local BRAND = { title = "JestHUB", subtitle = "IndoCamp Hub" }
+
+-- ===================================================================
+-- ROLE / LISENSI: whitelist jarak jauh diperiksa SEBELUM GUI dibangun,
+-- jadi fitur yang terkunci untuk role Free tidak pernah sempat dibuat
+-- sama sekali (bukan cuma disembunyikan di tampilan).
+-- ===================================================================
+local Role = { tier = "Basic", ready = false, source = "default", error = nil, blocked = false }
+do
+	local function httpGet(url)
+		local fn = (syn and syn.request) or (http and http.request) or request or http_request
+			or (fluxus and fluxus.request) or (krnl and krnl.request)
+		if fn then
+			local ok, res = pcall(fn, { Url = url, Method = "GET" })
+			if ok and res and res.Body and (res.StatusCode == nil or res.StatusCode == 200) then
+				return res.Body
+			end
+			return nil, ok and ("status " .. tostring(res and res.StatusCode)) or tostring(res)
+		end
+		if game.HttpGet then
+			local ok, body = pcall(function() return game:HttpGet(url, true) end)
+			if ok then return body end
+			return nil, tostring(body)
+		end
+		return nil, "tidak ada fungsi http yang dikenali di executor ini"
+	end
+	local function matches(list, name)
+		if type(list) ~= "table" then return false end
+		local low = string.lower(name)
+		for _, v in ipairs(list) do
+			if type(v) == "string" and string.lower(v) == low then return true end
+		end
+		return false
+	end
+
+	local DEADLINE = 8 -- detik; lewat ini GUI tetap dibangun sebagai Basic (gagal aman kalau whitelist tidak terjangkau)
+	local done, body, err = false, nil, nil
+	task.spawn(function()
+		body, err = httpGet(WHITELIST_URL)
+		done = true
+	end)
+	local t0 = os.clock()
+	while not done and os.clock() - t0 < DEADLINE do task.wait(0.1) end
+
+	if not done then
+		Role.error = ("timeout %ds saat mengambil whitelist"):format(DEADLINE)
+	elseif not body then
+		Role.error = err or "whitelist kosong/tidak terjangkau"
+	else
+		local loader = loadstring or load
+		local chunk, loadErr = loader(body)
+		if not chunk then
+			Role.error = "whitelist gagal di-parse: " .. tostring(loadErr)
+		else
+			local ok, list = pcall(chunk)
+			if not ok or type(list) ~= "table" then
+				Role.error = "format whitelist tidak sesuai (harus return table Owner/Premium/Basic)"
+			else
+				if matches(list.Owner, lp.Name) then Role.tier = "Owner"
+				elseif matches(list.Premium, lp.Name) then Role.tier = "Premium"
+				elseif matches(list.Basic, lp.Name) then Role.tier = "Basic"
+				else
+					Role.tier, Role.blocked = "Blocked", true
+				end
+				Role.ready, Role.source = true, "remote"
+				Role.list = list
+			end
+		end
+	end
+	-- role pemain lain (untuk tag). nil = tidak terdaftar. Whitelist gagal dimuat = dianggap Basic.
+	function Role.tierOf(name)
+		local list = Role.list
+		if not list then return "Basic" end
+		if matches(list.Owner, name) then return "Owner" end
+		if matches(list.Premium, name) then return "Premium" end
+		if matches(list.Basic, name) then return "Basic" end
+		return nil
+	end
+	local refreshedAt = -1e9
+	function Role.refresh()
+		if os.clock() - refreshedAt < 15 then return end
+		refreshedAt = os.clock()
+		local fresh = httpGet(WHITELIST_URL)
+		local chunk = fresh and (loadstring or load)(fresh)
+		if not chunk then return end
+		local ok, list = pcall(chunk)
+		if ok and type(list) == "table" then Role.list = list end
+	end
+	if Role.error then
+		warn("[JestHub] " .. Role.error .. " -> lanjut dengan role Basic (gagal aman, whitelist tidak terbaca)")
+	end
+	print("[JestHub] " .. AUTHOR_WATERMARK)
+	print(("[JestHub] role %s: %s (%s)"):format(lp.Name, Role.tier, Role.source))
+end
+env.JestHubRole = Role
+
+-- ===================================================================
+-- Username tidak terdaftar di whitelist mana pun (whitelist berhasil
+-- dibaca, tapi nama tidak cocok di Owner/Premium/Basic) -> hentikan sesi.
+-- CATATAN KEBENARAN: Player:Kick() didokumentasikan Roblox sebagai API
+-- SERVER. Banyak script client/executor memanggilnya pada LocalPlayer
+-- sendiri untuk memutus koneksi sendiri dan itu BIASANYA berhasil, tapi
+-- saya BELUM verifikasi di Delta ini secara spesifik. Kalau Kick tidak
+-- bereaksi, percobaan kedua di bawah memaksa re-teleport ke tempat yang
+-- sama (reload paksa). Yang PASTI terjadi walau keduanya gagal: script
+-- berhenti total persis di baris ini — tidak ada satu pun bagian GUI
+-- atau fitur (mancing/labirin/profil) yang dibangun untuk username ini.
+-- ===================================================================
+if Role.blocked then
+	warn("[JestHub] username " .. lp.Name .. " tidak terdaftar di whitelist manapun -> menghentikan script")
+	pcall(function() lp:Kick("JestHUB: Mau ngapain? 😹") end)
+	task.wait(0.2)
+	pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, lp) end)
+	return
+end
+
+-- ===================================================================
+-- TEMA DAN KOMPONEN GUI
+-- ===================================================================
+local Theme = {
+	yellow = Color3.fromRGB(255, 202, 24),
+	yellowDeep = Color3.fromRGB(232, 168, 0),
+	yellowSoft = Color3.fromRGB(255, 243, 196),
+	white = Color3.fromRGB(255, 255, 255),
+	cream = Color3.fromRGB(255, 251, 237),
+	line = Color3.fromRGB(242, 223, 160),
+	text = Color3.fromRGB(52, 41, 8),
+	textMuted = Color3.fromRGB(128, 110, 64),
+	off = Color3.fromRGB(214, 210, 198),
+	danger = Color3.fromRGB(222, 70, 60),
+	dangerSoft = Color3.fromRGB(255, 232, 228),
+	-- warna khusus minimap
+	mapBg = Color3.fromRGB(255, 252, 240),
+	mapWall = Color3.fromRGB(120, 92, 20),
+	mapPath = Color3.fromRGB(34, 112, 235),
+	mapVisited = Color3.fromRGB(255, 196, 0),
+	mapDoor = Color3.fromRGB(120, 70, 220),
+	mapPlayer = Color3.fromRGB(230, 80, 0),
 }
+
+local UI = { theme = Theme, alive = true }
+local hubConnections = {}
+local function hubConnect(sig, fn)
+	local c = sig:Connect(fn)
+	hubConnections[#hubConnections + 1] = c
+	return c
+end
+
+-- ===================================================================
+-- ANTI KICK AFK (aktif otomatis saat script dijalankan, tanpa tombol)
+-- Roblox mengeluarkan pemain yang diam ~20 menit. Player.Idled menyala saat pemain diam; VirtualUser
+-- mengirim input palsu sehingga penghitung diam di klien di-reset. Ada pengulang cadangan tiap 5 menit
+-- bila Idled tidak menyala di executor. Berhenti sendiri saat hub ditutup.
+-- ===================================================================
+do
+	local VirtualUser
+	pcall(function() VirtualUser = game:GetService("VirtualUser") end)
+	local function antiAfkPing()
+		if not VirtualUser then return end
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new(0, 0))
+		end)
+	end
+	hubConnect(lp.Idled, antiAfkPing)
+	task.spawn(function()
+		while UI.alive do
+			task.wait(300)
+			if UI.alive then antiAfkPing() end
+		end
+	end)
+end
+
+local function make(class, props, parent)
+	local i = Instance.new(class)
+	for k, v in pairs(props) do i[k] = v end
+	i.Parent = parent
+	return i
+end
+local function corner(inst, r)
+	return make("UICorner", { CornerRadius = UDim.new(0, r or 10) }, inst)
+end
+local function stroke(inst, color, thickness)
+	return make("UIStroke", {
+		Color = color or Theme.line, Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, inst)
+end
+local function padding(inst, x, y)
+	make("UIPadding", {
+		PaddingLeft = UDim.new(0, x), PaddingRight = UDim.new(0, x), PaddingTop = UDim.new(0, y), PaddingBottom = UDim.new(0, y),
+	}, inst)
+end
+UI.make, UI.corner, UI.stroke, UI.padding = make, corner, stroke, padding
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "JestHubGui"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+do
+	local ok = pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+	if not ok or not gui.Parent then gui.Parent = lp:WaitForChild("PlayerGui") end
+end
+UI.gui = gui
+
+local function viewport()
+	local cam = workspace.CurrentCamera
+	local v = cam and cam.ViewportSize
+	if v and v.X > 0 then return v.X, v.Y end
+	return 800, 400
+end
+
+-- onTap dipanggil bila ditekan tanpa digeser
+local function makeDraggable(handle, target, onTap)
+	local dragInput, dragStart, startPos, moved
+	hubConnect(handle.InputBegan, function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1 then
+			dragInput, dragStart, startPos, moved = input, input.Position, target.Position, false
+		end
+	end)
+	hubConnect(UIS.InputChanged, function(input)
+		if not dragInput then return end
+		local mouse = dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			and input.UserInputType == Enum.UserInputType.MouseMovement
+		if input == dragInput or mouse then
+			local d = input.Position - dragStart
+			if math.abs(d.X) + math.abs(d.Y) > 8 then moved = true end
+			if moved then
+				local vw, vh = viewport()
+				local x = math.clamp(startPos.X.Offset + d.X, 0, math.max(0, vw - 60))
+				local y = math.clamp(startPos.Y.Offset + d.Y, 0, math.max(0, vh - 40))
+				target.Position = UDim2.fromOffset(x, y)
+			end
+		end
+	end)
+	hubConnect(UIS.InputEnded, function(input)
+		if dragInput and (input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+			dragInput = nil
+			if not moved and onTap then pcall(onTap) end
+		end
+	end)
+end
+
+local function label(parent, props)
+	local base = {
+		BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = Theme.text,
+		TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true,
+	}
+	for k, v in pairs(props) do base[k] = v end
+	return make("TextLabel", base, parent)
+end
+local function button(parent, text, size, kind)
+	local bg, fg = Theme.yellow, Theme.text
+	if kind == "soft" then bg = Theme.yellowSoft
+	elseif kind == "plain" then bg = Theme.white
+	elseif kind == "danger" then bg, fg = Theme.dangerSoft, Theme.danger end
+	local b = make("TextButton", {
+		Size = size, BackgroundColor3 = bg, TextColor3 = fg, Text = text, TextSize = 13, Font = Enum.Font.GothamBold,
+		BorderSizePixel = 0, TextWrapped = true, AutoButtonColor = true,
+	}, parent)
+	corner(b, 8)
+	if kind == "plain" or kind == "soft" then stroke(b) end
+	return b
+end
+UI.label, UI.rawButton = label, button
+
+-- ----- jendela utama -----
+local window = make("Frame", {
+	Size = UDim2.fromOffset(320, 330), Position = UDim2.fromOffset(8, 56), BackgroundColor3 = Theme.cream,
+	BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 20,
+}, gui)
+corner(window, 14)
+stroke(window, Theme.yellowDeep, 2)
+
+local header = make("Frame", {
+	Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = Theme.yellow, BorderSizePixel = 0, Active = true,
+}, window)
+corner(header, 14)
+make("Frame", { Position = UDim2.new(0, 0, 1, -14), Size = UDim2.new(1, 0, 0, 14), BackgroundColor3 = Theme.yellow, BorderSizePixel = 0 }, header)
+local logo = label(header, {
+	Position = UDim2.fromOffset(10, 8), Size = UDim2.fromOffset(30, 30), Text = "🎣", TextSize = 18,
+	BackgroundTransparency = 0, BackgroundColor3 = Theme.white, TextXAlignment = Enum.TextXAlignment.Center,
+})
+corner(logo, 15)
+logo.ClipsDescendants = false -- badge logo di bawah ini sengaja menjorok sedikit keluar lingkaran
+-- ===== logo brand (gambar remote); kalau executor tidak mendukung writefile/
+-- getcustomasset, atau unduhan gagal, chip ini tetap transparan (tanpa gambar)
+-- dan tidak mengganggu apa pun yang sudah ada =====
+local function loadRemoteImage(target, url)
+	task.spawn(function()
+		pcall(function()
+			if not (writefile and isfile and getcustomasset) then
+				error("executor tidak mendukung writefile/getcustomasset")
+			end
+			local path = "jesthub_logo.png"
+			if not isfile(path) then
+				local body
+				local fn = (syn and syn.request) or (http and http.request) or request or http_request
+				if fn then
+					local ok, res = pcall(fn, { Url = url, Method = "GET" })
+					body = ok and res and res.Body or nil
+				elseif game.HttpGet then
+					local ok, b = pcall(function() return game:HttpGet(url, true) end)
+					body = ok and b or nil
+				end
+				if not body or #body == 0 then error("gagal mengunduh logo") end
+				writefile(path, body)
+			end
+			target.Image = getcustomasset(path)
+		end)
+	end)
+end
+-- badge logo brand: lencana kecil bulat di pojok kanan-bawah lingkaran ikon tab,
+-- BUKAN elemen header terpisah -- jadi tidak ada lagi dua ikon yang berebut
+-- tempat di sebelah tombol minimize. Lingkaran ikon tab (logo di atas) tetap
+-- berfungsi sama persis (ikonnya masih berganti 🎣/🧭/👤 sesuai tab aktif).
+local logoChip = make("ImageLabel", {
+	Position = UDim2.fromOffset(18, 18), Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0, 0),
+	BackgroundColor3 = Theme.white, Image = "", ScaleType = Enum.ScaleType.Fit, ZIndex = 2,
+}, logo)
+corner(logoChip, 8)
+stroke(logoChip, Theme.yellowDeep, 1)
+loadRemoteImage(logoChip, LOGO_URL)
+label(header, {
+	Position = UDim2.fromOffset(48, 6), Size = UDim2.new(1, -100, 0, 18), Text = BRAND.title, TextSize = 14,
+	Font = Enum.Font.GothamBlack, TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false,
+})
+local badge = label(header, {
+	Position = UDim2.fromOffset(48, 24), Size = UDim2.new(1, -100, 0, 15), Text = BRAND.subtitle, TextSize = 11,
+	TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false,
+})
+local function headerButton(text, fromRight, bg, fg)
+	local b = make("TextButton", {
+		Position = UDim2.new(1, -fromRight, 0, 9), Size = UDim2.fromOffset(28, 28), BackgroundColor3 = bg,
+		TextColor3 = fg, Text = text, TextSize = 14, Font = Enum.Font.GothamBold, BorderSizePixel = 0,
+	}, header)
+	corner(b, 8)
+	return b
+end
+local minBtn = headerButton("—", 100, Theme.white, Theme.text)
+local maxBtn = headerButton("□", 68, Theme.white, Theme.text)
+local closeBtn = headerButton("X", 36, Theme.danger, Theme.white)
+
+local tabBar = make("Frame", {
+	Position = UDim2.fromOffset(8, 52), Size = UDim2.new(1, -16, 0, 32), BackgroundColor3 = Theme.white, BorderSizePixel = 0,
+}, window)
+corner(tabBar, 10)
+stroke(tabBar)
+padding(tabBar, 3, 3)
+
+local bubble = make("TextButton", {
+	Size = UDim2.fromOffset(50, 50), Position = UDim2.fromOffset(8, 56), BackgroundColor3 = Theme.yellow, Text = "🎣",
+	TextSize = 24, Font = Enum.Font.GothamBold, TextColor3 = Theme.text, BorderSizePixel = 0, Visible = false, ZIndex = 30,
+}, gui)
+corner(bubble, 25)
+stroke(bubble, Theme.white, 3)
+local bubbleLogo = make("ImageLabel", {
+	Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit, ZIndex = 31,
+}, bubble)
+corner(bubbleLogo, 25)
+loadRemoteImage(bubbleLogo, LOGO_URL)
+
+local pages, activePage, tabCount = {}, nil, 0
+local maximized, restorePos = false, nil
+local function applyWindow()
+	local vw, vh = viewport()
+	local w, h
+	if maximized then
+		w, h = math.min(470, vw - 16), vh - 52
+		window.Position = UDim2.fromOffset(math.max(0, (vw - w) / 2), 44)
+	else
+		w = math.min(320, vw - 16)
+		local content = activePage and activePage.layout.AbsoluteContentSize.Y or 200
+		h = math.min(content + 106, vh - 70)
+	end
+	window.Size = UDim2.fromOffset(w, math.max(h, 170))
+end
+
+local function selectPage(page)
+	activePage = page
+	for _, p in ipairs(pages) do
+		local on = p == page
+		p.frame.Visible = on
+		p.tab.BackgroundColor3 = on and Theme.yellow or Theme.white
+		p.tab.TextColor3 = on and Theme.text or Theme.textMuted
+	end
+	logo.Text = page.icon
+	applyWindow()
+end
+
+local TAB_TOTAL = 4
+function UI.page(icon, name)
+	tabCount += 1
+	local tab = make("TextButton", {
+		-- posisi tetap per tab (tanpa UIListLayout) dan teks mengecil bila tidak muat
+		Position = UDim2.new((tabCount - 1) / TAB_TOTAL, 1, 0, 0), TextScaled = true,
+		Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundColor3 = Theme.white, Text = icon .. " " .. name, TextSize = 11,
+		Font = Enum.Font.GothamBold, TextColor3 = Theme.textMuted, BorderSizePixel = 0, LayoutOrder = tabCount,
+	}, tabBar)
+	corner(tab, 8)
+	make("UITextSizeConstraint", { MaxTextSize = 11, MinTextSize = 7 }, tab)
+	padding(tab, 2, 0)
+	local frame = make("ScrollingFrame", {
+		Position = UDim2.fromOffset(0, 90), Size = UDim2.new(1, 0, 1, -96), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 4, ScrollBarImageColor3 = Theme.yellowDeep, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(), Visible = false,
+	}, window)
+	padding(frame, 0, 2)
+	local layout = make("UIListLayout", {
+		Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center,
+	}, frame)
+	local page = { frame = frame, layout = layout, tab = tab, icon = icon, order = 0 }
+	pages[#pages + 1] = page
+	hubConnect(tab.Activated, function() selectPage(page) end)
+	hubConnect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), function() pcall(applyWindow) end)
+	if not activePage then selectPage(page) end
+	return page
+end
+
+-- kartu putih berjudul; komponen disusun di dalamnya
+function UI.card(page, title)
+	page.order += 1
+	local frame = make("Frame", {
+		Size = UDim2.new(1, -16, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.white,
+		BorderSizePixel = 0, LayoutOrder = page.order,
+	}, page.frame)
+	corner(frame, 12)
+	stroke(frame)
+	padding(frame, 8, 8)
+	make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, frame)
+	local card = { frame = frame, order = 0 }
+	if title then
+		UI.place(card, label(nil, { Size = UDim2.new(1, 0, 0, 16), Text = title, Font = Enum.Font.GothamBlack, TextColor3 = Theme.yellowDeep }))
+	end
+	return card
+end
+function UI.place(card, inst)
+	card.order += 1
+	inst.LayoutOrder = card.order
+	inst.Parent = card.frame
+	return inst
+end
+function UI.button(card, text, kind, onTap)
+	local b = UI.place(card, button(nil, text, UDim2.new(1, 0, 0, 34), kind))
+	hubConnect(b.Activated, onTap)
+	return b
+end
+
+local TweenService
+pcall(function() TweenService = game:GetService("TweenService") end)
+-- sakelar geser; mengembalikan fungsi refresh yang membaca keadaan asli lewat get()
+function UI.toggle(card, text, get, onTap)
+	local row = UI.place(card, make("TextButton", {
+		Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = Theme.cream, Text = "", BorderSizePixel = 0, AutoButtonColor = false,
+	}, nil))
+	corner(row, 8)
+	label(row, { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -68, 1, 0), Text = text, TextSize = 13 })
+	local track = make("Frame", {
+		Position = UDim2.new(1, -52, 0.5, -11), Size = UDim2.fromOffset(44, 22), BackgroundColor3 = Theme.off, BorderSizePixel = 0,
+	}, row)
+	corner(track, 11)
+	local knob = make("Frame", {
+		Position = UDim2.fromOffset(2, 2), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Theme.white, BorderSizePixel = 0,
+	}, track)
+	corner(knob, 9)
+	local shown
+	local function refresh()
+		local on = get() and true or false
+		if on == shown then return end
+		local first = shown == nil
+		shown = on
+		track.BackgroundColor3 = on and Theme.yellow or Theme.off
+		row.BackgroundColor3 = on and Theme.yellowSoft or Theme.cream
+		local goal = UDim2.fromOffset(on and 24 or 2, 2)
+		local tweened = not first and TweenService and pcall(function()
+			TweenService:Create(knob, TweenInfo.new(0.15), { Position = goal }):Play()
+		end)
+		if not tweened then knob.Position = goal end
+	end
+	refresh()
+	hubConnect(row.Activated, function()
+		onTap()
+		refresh()
+	end)
+	return refresh, row
+end
+-- baris "label  [-] [+]"
+function UI.stepper(card, text, onMinus, onPlus)
+	local row = UI.place(card, make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.cream, BorderSizePixel = 0 }, nil))
+	corner(row, 8)
+	label(row, { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -100, 1, 0), Text = text, TextSize = 13 })
+	local minus = button(row, "−", UDim2.fromOffset(38, 28), "soft")
+	minus.Position = UDim2.new(1, -84, 0, 3)
+	local plus = button(row, "+", UDim2.fromOffset(38, 28), "yellow")
+	plus.Position = UDim2.new(1, -41, 0, 3)
+	hubConnect(minus.Activated, onMinus)
+	hubConnect(plus.Activated, onPlus)
+end
+function UI.status(card, height)
+	local box = UI.place(card, label(nil, {
+		Size = UDim2.new(1, 0, 0, height), Text = "...", TextSize = 11, BackgroundTransparency = 0,
+		BackgroundColor3 = Theme.yellowSoft, TextYAlignment = Enum.TextYAlignment.Top,
+	}))
+	corner(box, 8)
+	padding(box, 8, 6)
+	return box
+end
+function UI.setBadge(text)
+	badge.Text = text or BRAND.subtitle
+end
+UI.connect = hubConnect
+
+hubConnect(minBtn.Activated, function()
+	bubble.Position = window.Position
+	window.Visible, bubble.Visible = false, true
+end)
+hubConnect(maxBtn.Activated, function()
+	maximized = not maximized
+	if maximized then restorePos = window.Position
+	elseif restorePos then window.Position = restorePos end
+	maxBtn.Text = maximized and "❐" or "□"
+	applyWindow()
+end)
+hubConnect(closeBtn.Activated, function() env.JestHubCleanup() end)
+makeDraggable(header, window)
+makeDraggable(bubble, bubble, function()
+	if not maximized then window.Position = bubble.Position end
+	window.Visible, bubble.Visible = true, false
+	applyWindow()
+end)
+
+local fishPage = UI.page("🎣", "Mancing")
+local mazePage = UI.page("🧭", "Labirin")
+if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+	mazePage.tab.Text = "🔒 Labirin"
+	mazePage.tab.TextColor3 = Theme.textMuted
+end
+local huntPage = UI.page("🏹", "Hunting")
+if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+	huntPage.tab.Text = "🔒 Hunting"
+	huntPage.tab.TextColor3 = Theme.textMuted
+end
+local profilePage = UI.page("👤", "Profil")
+
+-- ===================================================================
+-- FITUR MANCING
+-- ===================================================================
+local function startFishing(UI, page)
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
+local RunService = game:GetService("RunService")
+
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
+
+local function bootNotify(text)
+	warn("[FishAuto] " .. text)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "FishAuto", Text = text, Duration = 10 })
+	end)
+end
+
+-- ===== modul game (path dari require() di dump) =====
+local Store, Fish, FishRules, Charm
+do
+	local ok, err = pcall(function()
+		local game_ = RS:WaitForChild("Game", 10)
+		local shared = RS:WaitForChild("Shared", 10)
+		Store = require(game_:WaitForChild("Stores", 10):WaitForChild("FishingStore", 10))
+		Fish = require(shared:WaitForChild("Data", 10):WaitForChild("Fish", 10))
+		FishRules = require(shared:WaitForChild("Modules", 10):WaitForChild("FishRules", 10))
+	end)
+	if not ok or not (Store and Fish and FishRules) then
+		bootNotify("Gagal memuat modul game: " .. tostring(err))
+		return
+	end
+	pcall(function() Charm = require(RS:WaitForChild("Packages", 5):WaitForChild("Charm", 5)) end)
+end
+-- modul yang dipakai AutoPilot untuk syarat melempar (opsional)
+local HotbarStore, HotbarRules, HUDStore, Fun, AutoFishRules, FightPlay, FightRules, FightBot
+pcall(function() FightPlay = require(RS.Shared.Modules.FightPlay) end)
+pcall(function() FightRules = require(RS.Shared.Modules.FightRules) end)
+pcall(function() FightBot = require(RS.Shared.Modules.FightBot) end)
+pcall(function() AutoFishRules = require(RS.Shared.Modules.AutoFishRules) end)
+pcall(function() HotbarStore = require(RS.Game.Stores.HotbarStore) end)
+pcall(function() HUDStore = require(RS.Game.Stores.HUDStore) end)
+pcall(function() HotbarRules = require(RS.Shared.Modules.HotbarRules) end)
+pcall(function() Fun = require(RS.Shared.Modules.Admin.Fun) end)
+
+local OPT = {
+	TickSecs = 0.5,
+	ThresholdDefault = 20,
+	BagMaxFallback = 100,     -- dipakai hanya bila FishingStore.capacity() belum terbaca
+	SellCooldown = 15,        -- detik antar percobaan jual
+	SellFailCooldown = 60,    -- detik setelah jual gagal
+	FavSettle = 1.2,          -- tunggu setelah favorit sebelum menjual (batch kirim 0.35 detik)
+	TeleportSettle = 0.6,     -- tunggu setelah teleport sebelum mengirim jual
+	SaleTimeout = 6,
+	IdleTimeout = 25,         -- tunggu pancing idle sebelum teleport jual
+	HoldAfterStop = 8,        -- jangan paksa auto lagi sekian detik setelah server menghentikan (full/land/fly)
+	AutoIdleWarn = 25,        -- peringatan jika auto ON tapi tidak ada aktivitas
+	EquipEvery = 3,           -- detik antar percobaan equip pancing
+	StuckStage = 75,          -- detik stage non-idle tanpa kegiatan sebelum direset (anti-macet)
+	SellerTag = "FishSeller", -- dari Seller.luau
+	AtSellerWait = 2.5,       -- tunggu Store.atSeller menjadi true setelah teleport
+	WorkerTimeout = 6,        -- detik tanpa detak sebelum worker dimulai ulang
+	ReactMin = 0.10, ReactMax = 0.18, -- reaksi menjawab panah (detik); dibatasi agar tetap Perfect
+	TapRateMin = 8.5, TapRateMax = 10.5, TapRateBehind = 11, -- tap/detik (server menolak > FightRules.TAP_MAX = 12)
+	TapStartMin = 0.25, TapStartMax = 0.4,
+	StrikeMargin = 0.06,      -- jarak aman dari tepi zona Perfect (detik pada sweep)
+	FarCooldown = 600,        -- detik berhenti mencoba jual di tempat setelah server menolak 'far'
+	FarMoveRetry = 25,        -- coba lagi bila pemain sudah berpindah sejauh ini sejak ditolak 'far'
+	LockPosTol = 0.35,        -- geser horizontal (stud) sebelum dikembalikan
+	LockYawTol = math.rad(2), -- selisih arah badan sebelum dikembalikan
+	LockResetDist = 15,       -- perpindahan sejauh ini dianggap teleport/dipindah game: simpan titik baru
+	LockResume = 0.35,        -- detik setelah joystick dilepas sebelum titik baru disimpan
+	ReturnGuard = 3,          -- detik setelah teleport jual: titik pancing dipaksa, tidak diganti
+	SellDepths = { 2.5, 1.5 },  -- stud di bawah kaki penjual (titik tengah badan); dicoba berurutan bila 'far'
+	SellSurfaceFallback = false, -- true: bila bawah tanah ditolak 'far', coba di permukaan (terlihat orang lain)
+	UnderWait = 1.5,          -- tunggu Store.atSeller di bawah tanah; jual tetap dikirim walau tidak menjadi true
+	UnsitTimeout = 2,         -- tunggu lepas dari kursi
+	ResitTimeout = 6,         -- batas mencoba duduk kembali (kursi punya jeda sebelum bisa diduduki lagi)
+	CastPower = 1,            -- target power lemparan saat auto (CastRules: zona Perfect mulai 0.9)
+}
+
+local S = {
+	alive = true,
+	favOn = false, selected = {}, favCount = 0,
+	fishOn = false, equipOn = true, lastEquip = -1e9, holdUntil = 0, holdReason = nil, lastActivity = os.clock(), lastBagN = 0,
+	sellOn = false, wanted = OPT.ThresholdDefault, threshold = OPT.ThresholdDefault,
+	perfectOn = true, fightActive = false, autoWasOn = false, fightStart = 0, lastFight = nil,
+	allowTeleport = true, sellBusy = false, farUntil = 0, inPlaceOk = false,
+	sellerSeen = nil, stuckOn = true, nudges = 0, idleSince = os.clock(),
+	tripBusy = false, lastTrip = -1e9, cooldownUntil = 0, lastSale = nil,
+	msg = "siap", rarities = {}, errCount = 0,
+}
+local connections = {}
+local function connect(sig, fn)
+	local c = sig:Connect(fn)
+	connections[#connections + 1] = c
+	return c
+end
+local lastErr
+local function safe(name, fn, ...)
+	local ok, e = pcall(fn, ...)
+	if not ok then
+		lastErr = name .. ": " .. tostring(e)
+		S.errCount += 1
+		if S.errCount <= 20 then warn("[FishAuto] " .. lastErr) end
+	end
+	return ok, e
+end
+local function getRoot()
+	local ch = lp.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+local function alive()
+	local ch = lp.Character
+	local h = ch and ch:FindFirstChildOfClass("Humanoid")
+	return h ~= nil and h.Health > 0
+end
+local function peek(atom)
+	if Charm and Charm.peek then
+		local ok, v = pcall(Charm.peek, atom)
+		if ok then return v end
+	end
+	return atom()
+end
+local function waitUntil(fn, timeout)
+	local t0 = os.clock()
+	while S.alive and os.clock() - t0 < timeout do
+		if fn() then return true end
+		task.wait(0.1)
+	end
+	return fn() and true or false
+end
+
+-- ===== bag =====
+local function bagList()
+	local b = peek(Store.bag)
+	return type(b) == "table" and b or {}
+end
+local function rarityOf(fish)
+	local ok, sp = pcall(Fish.get, fish.species)
+	return ok and sp and sp.rarity or nil
+end
+local function sellableList()
+	local out = {}
+	for _, e in ipairs(bagList()) do
+		if e.fish and not e.fish.favorite then out[#out + 1] = e end
+	end
+	return out
+end
+local function capacity()
+	local ok, c = pcall(Store.capacity)
+	return ok and type(c) == "number" and c or 0
+end
+
+local function maxBag()
+	local cap = capacity()
+	return cap > 0 and math.floor(cap) or OPT.BagMaxFallback
+end
+local function parseThreshold(text, max)
+	local digits = string.match(tostring(text), "^%s*(%d+)%s*$")
+	local n = digits and tonumber(digits)
+	if not n or n < 1 then return nil end
+	return math.min(n, max)
+end
+-- Batas dihitung dari seluruh ikan di tas, termasuk ikan favorit.
+-- Ikan favorit tidak dijual; cukup pastikan ada ikan non-favorit untuk dijual.
+local function shouldSell(total, sellable, threshold)
+	return total >= threshold and sellable > 0
+end
+
+-- ===== rarity (dari Data.Fish saat berjalan) =====
+do
+	local list = {}
+	local ok = pcall(function()
+		for idx, name in Fish.rarities() do
+			if type(name) == "string" then list[#list + 1] = { idx = idx, name = name } end
+		end
+	end)
+	if not ok or #list == 0 then
+		-- cadangan: kumpulkan dari spesies
+		local seen = {}
+		pcall(function()
+			for _, sp in Fish.list() do
+				if type(sp.rarity) == "string" and not seen[sp.rarity] then
+					seen[sp.rarity] = true
+					list[#list + 1] = { idx = #list + 1, name = sp.rarity }
+				end
+			end
+		end)
+	end
+	table.sort(list, function(a, b) return a.idx > b.idx end) -- indeks lebih tinggi = lebih langka (lihat FishRules.ordered)
+	S.rarities = list
+	for _, r in ipairs(list) do
+		local okR, info = pcall(Fish.rarity, r.name)
+		if okR and type(info) == "table" and info.lucky then S.selected[r.name] = true end
+	end
+end
+
+-- ===== auto favorit =====
+local function favoritePass()
+	local n = 0
+	for _, e in ipairs(bagList()) do
+		local f = e.fish
+		if f and not f.favorite then
+			local r = rarityOf(f)
+			if r and S.selected[r] then
+				if safe("favorite", Store.favorite, e.index, true) then n += 1 end
+				if n >= (FishRules.MARKS_MAX or 100) then break end
+			end
+		end
+	end
+	S.favCount += n
+	return n
+end
+
+-- ===== pencarian modul klien =====
+local function findModule(name)
+	local roots = { RS, lp:FindFirstChild("PlayerScripts") }
+	for _, root in ipairs(roots) do
+		if root then
+			for _, d in ipairs(root:GetDescendants()) do
+				if d.Name == name and d:IsA("ModuleScript") then return d end
+			end
+		end
+	end
+	if getloadedmodules then
+		local ok, mods = pcall(getloadedmodules)
+		if ok and type(mods) == "table" then
+			for _, m in ipairs(mods) do
+				if m.Name == name then return m end
+			end
+		end
+	end
+	return nil
+end
+local function requireNamed(name)
+	local inst = findModule(name)
+	if not inst then return nil end
+	local ok, mod = pcall(require, inst)
+	return ok and mod or nil
+end
+local function deepCopy(v)
+	if type(v) ~= "table" then return v end
+	local out = {}
+	for k, x in pairs(v) do out[k] = deepCopy(x) end
+	return out
+end
+-- ===== handler autoState milik game (dipakai lokal) =====
+local Service, origAutoState
+do
+	Service = requireNamed("FishingServiceClient")
+	if type(Service) == "table" and type(Service.autoState) == "function" then
+		origAutoState = Service.autoState
+		Service.autoState = function(self, enabled, reason)
+			if S.fishOn and enabled ~= true and type(reason) == "string" then
+				if reason == "day" or reason == "locked" then
+					return -- penolakan jam/pass dari server diabaikan
+				end
+				S.holdUntil = os.clock() + OPT.HoldAfterStop
+				S.holdReason = reason
+			end
+			return origAutoState(self, enabled, reason)
+		end
+	end
+end
+-- Menyalakan/mematikan auto lewat handler game (atom auto + Angler.still + pose), tanpa menghubungi server.
+local function autoOn(on)
+	if Service and origAutoState then
+		if safe("autoState", origAutoState, Service, on, nil) then return end
+	end
+	safe("auto", Store.auto, on)
+end
+
+-- ===== syarat AutoPilot (disalin dari AutoPilot.ready di dump) =====
+local function heldKey()
+	if not (HotbarStore and HotbarRules) then return nil end
+	local tool = peek(HotbarStore.held)
+	if not tool then return nil end
+	local ok, key = pcall(tool.GetAttribute, tool, HotbarRules.KEY_ATTRIBUTE)
+	return ok and key or nil
+end
+local function holdingRod() return FishRules.isRod(heldKey()) end
+local function findRod()
+	if not HotbarRules then return nil end
+	for _, container in ipairs({ lp.Character or false, lp:FindFirstChild("Backpack") or false }) do
+		if container then
+			for _, t in ipairs(container:GetChildren()) do
+				if t:IsA("Tool") then
+					local ok, key = pcall(t.GetAttribute, t, HotbarRules.KEY_ATTRIBUTE)
+					if ok and FishRules.isRod(key) then return t end
+				end
+			end
+		end
+	end
+	return nil
+end
+local function equipRod()
+	local ch = lp.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local rod = findRod()
+	if hum and rod then
+		safe("equip", hum.EquipTool, hum, rod)
+		return true
+	end
+	return false
+end
+local function castBlocker()
+	if HotbarStore and HotbarRules and not holdingRod() then return "pegang pancing (rod)" end
+	if HUDStore and peek(HUDStore.forceHidden) == true then return "HUD tersembunyi (cutscene?)" end
+	if Fun and Fun.isFlying then
+		local ok, flying = pcall(Fun.isFlying, lp)
+		if ok and flying then return "sedang terbang" end
+	end
+	return nil
+end
+
+-- ===== lemparan Perfect (aktif otomatis bersama auto pancing) =====
+-- CastRules.heldFor(power) = lama tombol ditahan untuk mencapai power itu. Selama auto, permintaan power berapa pun
+-- dijawab dengan lama tahan untuk CastPower. BELUM TERBUKTI bahwa AutoPilot memakai fungsi ini (sumbernya belum ada),
+-- karena itu pemakaiannya dihitung dan ditampilkan di status. reach() hanya diamati, tidak diubah.
+local Cast = { method = nil, why = nil, calls = 0, asked = nil, reachPower = nil, restores = {} }
+-- gerbang role: untuk Basic, CastRules.heldFor TIDAK dipasangi pembungkus sama
+-- sekali, jadi lemparan jatuh ke power bawaan game (acak sesuai timing pemain/
+-- auto), bukan dipaksa Perfect. Premium/Owner tetap dapat lemparan Perfect.
+if Role.tier == "Basic" then
+	warn("[FishAuto] role Basic: lemparan Perfect tidak dipasang (acak seperti bawaan game)")
+elseif true then
+	local ok, err = pcall(function()
+		local CastRules = require(RS.Shared.Modules.CastRules)
+		assert(type(CastRules.heldFor) == "function", "CastRules.heldFor tidak ada")
+		local peakHeld = CastRules.heldFor(OPT.CastPower)
+		assert(type(peakHeld) == "number" and peakHeld == peakHeld and peakHeld > 0, "heldFor memberi nilai tidak wajar")
+		assert(CastRules.zone(CastRules.power(peakHeld)).name == "Perfect", "CastPower tidak jatuh di zona Perfect")
+
+		-- pasang pembungkus: tabel biasa, tabel beku (setreadonly), atau hookfunction
+		local function install(name, build)
+			local original = CastRules[name]
+			local frozen = table.isfrozen ~= nil and table.isfrozen(CastRules)
+			if not frozen or setreadonly then
+				local wrapper = build(original)
+				if frozen then setreadonly(CastRules, false) end
+				CastRules[name] = wrapper
+				if frozen then setreadonly(CastRules, true) end
+				assert(CastRules[name] == wrapper, "gagal mengganti " .. name)
+				Cast.restores[#Cast.restores + 1] = function()
+					if CastRules[name] ~= wrapper then return end
+					if frozen then setreadonly(CastRules, false) end
+					CastRules[name] = original
+					if frozen then setreadonly(CastRules, true) end
+				end
+				return "tabel"
+			end
+			assert(hookfunction, "executor tidak punya setreadonly maupun hookfunction")
+			local call = original
+			-- setelah hub ditutup pembungkus hanya meneruskan, jadi hook aman dibiarkan terpasang
+			local old = hookfunction(original, build(function(...) return call(...) end))
+			assert(type(old) == "function", "hookfunction tidak mengembalikan fungsi asli")
+			call = old
+			return "hook"
+		end
+
+		Cast.method = install("heldFor", function(original)
+			return function(power, ...)
+				if S.alive and S.fishOn then
+					Cast.calls += 1
+					Cast.asked = power
+					if Cast.calls == 1 then
+						local okInfo, source = pcall(debug.info, 2, "s")
+						warn("[FishAuto] heldFor dipanggil oleh " .. tostring(okInfo and source or "?"))
+					end
+					return peakHeld
+				end
+				return original(power, ...)
+			end
+		end)
+		pcall(install, "reach", function(original)
+			return function(power, ...)
+				if S.alive and S.fishOn then Cast.reachPower = power end
+				return original(power, ...)
+			end
+		end)
+	end)
+	if not ok then
+		Cast.method, Cast.why = nil, tostring(err)
+		warn("[FishAuto] lemparan Perfect tidak terpasang: " .. Cast.why)
+	end
+end
+-- ===== kunci arah ke air =====
+local Lock = { anchor = nil, movedAt = -1e9, hum = nil, autoRotate = nil, controls = nil, fixes = 0 }
+local function flatLook(cf)
+	local v = cf.LookVector
+	local f = Vector3.new(v.X, 0, v.Z)
+	return f.Magnitude > 0.01 and f.Unit or nil
+end
+local function lockError(cur, anchor)
+	local d = cur.Position - anchor.pos
+	local dist = math.sqrt(d.X * d.X + d.Z * d.Z)
+	local look = flatLook(cur)
+	if not look then return dist, math.pi end
+	return dist, math.acos(math.clamp(look:Dot(anchor.look), -1, 1))
+end
+local function restoreAutoRotate()
+	if Lock.hum then pcall(function() Lock.hum.AutoRotate = Lock.autoRotate end) end
+	Lock.hum, Lock.autoRotate = nil, nil
+end
+local function releaseLock()
+	restoreAutoRotate()
+	Lock.anchor = nil
+end
+local function captureAnchor()
+	local root = getRoot()
+	local look = root and flatLook(root.CFrame)
+	Lock.anchor = look and { pos = root.Position, look = look, char = lp.Character } or nil
+end
+local function getControls()
+	if not Lock.controls then
+		pcall(function()
+			Lock.controls = require(lp.PlayerScripts:FindFirstChild("PlayerModule")):GetControls()
+		end)
+	end
+	return Lock.controls
+end
+local function userMoving(hum)
+	local c = getControls()
+	if c then
+		local ok, m = pcall(function() return c:GetMoveVector().Magnitude end)
+		if ok and m > 0.1 then return true end
+	end
+	-- cadangan: MoveDirection hanya dipercaya saat idle (saat minigame bisa berasal dari game)
+	return peek(Store.stage) == "idle" and peek(Store.play) == nil and hum.MoveDirection.Magnitude > 0.1
+end
+local function lockFrame()
+	if not S.fishOn then return end
+	-- Lock tetap menyimpan anchor, tetapi tidak mengoreksi posisi selama seluruh transaksi Auto Sell.
+	-- Ini mencegah Heartbeat lock menarik karakter kembali saat teleport ke penjual atau pulang.
+	if S.tripBusy or S.tripMoving then restoreAutoRotate() return end
+	local ch = lp.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local root = getRoot()
+	if not (hum and root and alive()) then releaseLock() return end
+	local flying = false
+	if Fun and Fun.isFlying then
+		local ok, v = pcall(Fun.isFlying, lp)
+		flying = ok and v == true
+	end
+	local now = os.clock()
+	if hum.SeatPart or flying or userMoving(hum) then
+		Lock.movedAt = now
+		releaseLock()
+		return
+	end
+	if now - Lock.movedAt < OPT.LockResume then return end
+	if not Lock.anchor or Lock.anchor.char ~= ch then captureAnchor() end
+	local a = Lock.anchor
+	if not a then return end
+	local dist, angle = lockError(root.CFrame, a)
+	if dist > OPT.LockResetDist and now >= (S.returnUntil or 0) then captureAnchor() return end
+	if Lock.hum ~= hum then
+		restoreAutoRotate()
+		Lock.hum, Lock.autoRotate = hum, hum.AutoRotate
+	end
+	hum.AutoRotate = false
+	if dist > OPT.LockPosTol or angle > OPT.LockYawTol then
+		local pos = Vector3.new(a.pos.X, root.Position.Y, a.pos.Z) -- tinggi mengikuti fisika
+		root.CFrame = CFrame.lookAt(pos, pos + a.look)
+		local vel = root.AssemblyLinearVelocity
+		root.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+		root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+		Lock.fixes += 1
+	end
+end
+connect(RunService.Heartbeat, function()
+	if S.alive then safe("lock", lockFrame) end
+end)
+
+-- ===== auto pancing =====
+local function nudgeAfter()
+	local first = AutoFishRules and AutoFishRules.FIRST or 0.6
+	local recast = AutoFishRules and AutoFishRules.RECAST or 2.5
+	return math.max(8, first + recast + 4)
+end
+local function resetFishing(why)
+	-- meniru FishingServiceClient.rest(): atom play -> nil, stage -> idle
+	safe("play", Store.play, nil)
+	safe("stage", Store.stage, "idle")
+	S.msg = "Pancing di-reset (" .. why .. ")"
+end
+
+local function fishTick()
+	local now = os.clock()
+	local n = #bagList()
+	local stage = peek(Store.stage)
+	local playing = peek(Store.play) ~= nil
+	if stage ~= "idle" or playing or n ~= S.lastBagN then S.lastActivity = now end
+	if not (stage == "idle" and not playing) then S.idleSince = now end
+	S.lastBagN = n
+	if not S.fishOn or S.tripBusy then
+		S.idleSince = now
+		return
+	end
+	if S.fightActive then return end -- auto sengaja dimatikan selama minigame (pemain Perfect memegang kendali)
+	if now < S.holdUntil or not alive() then return end
+	local cap = capacity()
+	if cap > 0 and n >= cap then
+		S.holdReason = "full"
+		return
+	end
+	-- nyalakan auto bila mati (cegah penolakan server / mati di tengah jalan)
+	if not peek(Store.auto) then
+		autoOn(true)
+		S.lastActivity, S.idleSince = now, now
+	end
+	-- pegang pancing
+	if S.equipOn and stage == "idle" and HotbarStore and not holdingRod() and now - S.lastEquip >= OPT.EquipEvery then
+		S.lastEquip = now
+		equipRod()
+	end
+	-- AutoPilot hanya bereaksi pada perubahan atom; bila idle terlalu lama padahal syarat terpenuhi, picu ulang
+	if stage == "idle" and not playing and castBlocker() == nil and now - S.idleSince > nudgeAfter() then
+		S.nudges += 1
+		S.idleSince = now
+		autoOn(false)
+		task.wait(0.25)
+		if S.alive and S.fishOn then autoOn(true) end
+		return
+	end
+	-- anti-macet: stage bukan idle terlalu lama tanpa minigame/aktivitas
+	if S.stuckOn and stage ~= "idle" and not playing and now - S.lastActivity > OPT.StuckStage then
+		S.lastActivity = now
+		resetFishing("macet di stage " .. tostring(stage))
+		autoOn(false)
+		task.wait(0.25)
+		if S.alive and S.fishOn then autoOn(true) end
+	end
+end
+local function setFish(on)
+	S.fishOn = on
+	S.lastActivity, S.idleSince = os.clock(), os.clock()
+	S.holdUntil, S.holdReason = 0, nil
+	releaseLock()
+	if on then
+		Lock.movedAt = -1e9
+		captureAnchor() -- arah saat tombol ditekan = arah ke air
+		-- mulai bersih: matikan dulu lalu nyalakan, agar efek AutoPilot dihitung ulang
+		autoOn(false)
+		if not S.fishOn then return end -- dimatikan lagi selagi handler game masih menunggu
+		autoOn(true)
+		if S.equipOn and HotbarStore and not holdingRod() then S.lastEquip = os.clock(); equipRod() end
+	else
+		autoOn(false)
+	end
+end
+
+-- ===== minigame Perfect =====
+-- FightDriver menjalankan bot bawaan (FightBot) hanya bila Store.auto() == true; bot itu sengaja tidak selalu
+-- Perfect. Selama minigame kita matikan atom auto (bot diam, input manual Store.strike/steer/tap aktif) dan
+-- memainkan fight lewat input manual yang sama. Setelah selesai auto dinyalakan kembali.
+local P = {}
+local function rnd(a, b) return a + (b - a) * math.random() end
+local function endFight(reason)
+	if not S.fightActive then return end
+	S.fightActive = false
+	local st = peek(Store.play)
+	if type(st) == "table" and type(st.summary) == "table" then
+		S.lastFight = { phase = st.phase, summary = deepCopy(st.summary), reason = reason }
+		local sm = st.summary
+		S.msg = ("Minigame %s: strike %s, Perfect %d, Good %d, miss %d"):format(
+			st.phase == "won" and "menang" or tostring(st.phase), tostring(sm.strike), sm.perfects or 0, sm.goods or 0, sm.misses or 0)
+	end
+	P = {}
+	if S.autoWasOn and S.fishOn and not S.tripBusy then safe("auto", Store.auto, true) end
+	S.autoWasOn = false
+end
+local function newPlan(st)
+	local plan = { st = st }
+	local zones = FightRules.zones(st.fight.strike)
+	local from = zones[#zones - 1].to                -- awal zona Perfect pada sweep (0..1)
+	local lo = math.min(from + OPT.StrikeMargin, 0.97)
+	plan.strikeEl = rnd(lo, 0.99)                    -- sweep(el) = el untuk el <= 1 (naik)
+	local window = st.fight.window or 0.55
+	local hi = math.min(OPT.ReactMax, window * FightRules.PERFECT_PART - 0.06)
+	plan.rMax = math.max(hi, 0.04)
+	plan.rMin = math.min(OPT.ReactMin, plan.rMax - 0.01)
+	return plan
+end
+local function perfectFrame()
+	if not S.fightActive then return end
+	local st = peek(Store.play)
+	if type(st) ~= "table" or st.phase == nil then return endFight("selesai") end
+	if st.phase == "won" or st.phase == "lost" then return endFight(st.phase) end
+	if os.clock() - S.fightStart > (st.fight.limit or 90) + 8 then return endFight("batas waktu") end
+	if P.st ~= st then P = newPlan(st) end
+	local now = FightPlay.clock(st.startedAt, os.clock())
+	local phase = st.phase
+	if phase == "strike" then
+		if now - st.startedAt >= P.strikeEl then Store.strike() end
+	elseif phase == "arrows" then
+		local a = st.arrow
+		if a and not a.answered then
+			if P.arrow ~= a then P.arrow = a; P.delay = rnd(P.rMin, P.rMax) end
+			if now >= a.at + P.delay then Store.steer(a.dir) end   -- a.at ikut bergeser bila ada hitch
+		end
+	elseif phase == "tarik" then
+		if P.tarikAt ~= st.tarikAt then
+			P.tarikAt = st.tarikAt
+			P.nextTap = st.tarikAt + rnd(OPT.TapStartMin, OPT.TapStartMax)
+		end
+		if now >= P.nextTap then
+			Store.tap()
+			local behind = FightBot and FightBot.behind and FightBot.behind(st, now)
+			local rate = behind and OPT.TapRateBehind or rnd(OPT.TapRateMin, OPT.TapRateMax)
+			P.nextTap = now + 1 / rate
+		end
+	end
+end
+do
+	local ok = pcall(function()
+		RunService:BindToRenderStep("FishAutoPerfect", Enum.RenderPriority.Input.Value + 2, function()
+			if S.alive then safe("perfect", perfectFrame) end
+		end)
+	end)
+	if not ok then lastErr = "perfect: gagal memasang RenderStep" end
+end
+
+local FightDriver, origFightStart
+do
+	FightDriver = requireNamed("FightDriver")
+	if type(FightDriver) == "table" and type(FightDriver.start) == "function" then
+		origFightStart = FightDriver.start
+		FightDriver.start = function(...)
+			if S.perfectOn and FightPlay and FightRules and peek(Store.auto) == true then
+				S.autoWasOn = true
+				S.fightActive = true
+				S.fightStart = os.clock()
+				P = {}
+				safe("auto", Store.auto, false) -- bot bawaan diam; input manual aktif
+			end
+			return origFightStart(...)
+		end
+	end
+end
+
+-- ===== auto jual =====
+local function instPos(inst)
+	local ok, pos = pcall(function()
+		if inst:IsA("BasePart") then return inst.Position end
+		return inst:GetPivot().Position
+	end)
+	return ok and pos or nil
+end
+local function atSeller()
+	local ok, v = pcall(peek, Store.atSeller)
+	return ok and v == true
+end
+local function standPoint(target, home)
+	local flat = Vector3.new(home.X - target.X, 0, home.Z - target.Z)
+	local dir = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(0, 0, 1)
+	return target + dir * 2 + Vector3.new(0, 3, 0)
+end
+
+local function readSale(beforeId)
+	local result
+	waitUntil(function()
+		local sv = peek(Store.sale)
+		if type(sv) == "table" and sv.id ~= beforeId then result = sv return true end
+		return false
+	end, OPT.SaleTimeout)
+	return result
+end
+local function currentSaleId()
+	local before = peek(Store.sale)
+	return type(before) == "table" and before.id or 0
+end
+
+-- ===== jual dari bawah tanah dan kursi =====
+local function sellerInstance(rootPos)
+	local best, bestD
+	local ok, list = pcall(CollectionService.GetTagged, CollectionService, OPT.SellerTag)
+	if ok and type(list) == "table" then
+		for _, inst in ipairs(list) do
+			local p = instPos(inst)
+			if p then
+				local d = (p - rootPos).Magnitude
+				if not bestD or d < bestD then best, bestD = inst, d end
+			end
+		end
+	end
+	return best
+end
+-- titik tepat di telapak kaki penjual
+local function sellerFeet(inst)
+	local ok, feet = pcall(function()
+		local pos, bottom, height
+		if inst:IsA("BasePart") then
+			pos, height = inst.Position, inst.Size.Y
+			bottom = pos.Y - height / 2
+		else
+			local cf, size = inst:GetBoundingBox()
+			pos, height = inst:GetPivot().Position, size.Y
+			bottom = cf.Position.Y - height / 2
+		end
+		if height > 20 then bottom = pos.Y - 3 end -- bukan seukuran NPC (zona/model besar)
+		return Vector3.new(pos.X, bottom, pos.Z)
+	end)
+	return ok and feet or nil
+end
+local function sellSpots(rootPos)
+	local spots = {}
+	local inst = sellerInstance(rootPos)
+	local feet = inst and sellerFeet(inst)
+	if not feet and S.sellerSeen then feet = S.sellerSeen.Position - Vector3.new(0, 3, 0) end
+	if not feet then return spots end
+	for _, depth in ipairs(OPT.SellDepths) do
+		spots[#spots + 1] = { cf = CFrame.new(feet - Vector3.new(0, depth, 0)), under = true, depth = depth }
+	end
+	if OPT.SellSurfaceFallback then
+		spots[#spots + 1] = { cf = CFrame.new(standPoint(feet + Vector3.new(0, 3, 0), rootPos)), under = false }
+	end
+	return spots
+end
+
+-- menahan badan di satu titik: tanpa tabrakan agar tidak didorong keluar tanah. Tidak memakai Anchored
+-- supaya posisi tetap dikirim ke server.
+local Hold = { conns = {}, parts = {}, target = nil, char = nil }
+local function holdStep()
+	local ch = lp.Character
+	if not Hold.target or ch ~= Hold.char or not alive() then return end
+	for _, d in ipairs(ch:GetDescendants()) do
+		if d:IsA("BasePart") and d.CanCollide then
+			Hold.parts[d] = true
+			d.CanCollide = false
+		end
+	end
+	local root = getRoot()
+	if root then
+		root.CFrame = Hold.target
+		root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+		root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+	end
+end
+local function holdStop()
+	for _, c in ipairs(Hold.conns) do pcall(function() c:Disconnect() end) end
+	table.clear(Hold.conns)
+	Hold.target, Hold.char = nil, nil
+end
+local function restoreCollision()
+	for part in pairs(Hold.parts) do pcall(function() part.CanCollide = true end) end
+	table.clear(Hold.parts)
+end
+local function holdAt(char, cf)
+	Hold.char, Hold.target = char, cf
+	if #Hold.conns == 0 then
+		for _, signal in ipairs({ RunService.Stepped, RunService.Heartbeat }) do
+			Hold.conns[#Hold.conns + 1] = signal:Connect(function() safe("tahan", holdStep) end)
+		end
+	end
+	safe("tahan", holdStep)
+end
+
+local function leaveSeat(hum)
+	local seat = hum.SeatPart
+	if not seat then return true end
+	pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true) end)
+	hum.Sit = false
+	pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+	if not waitUntil(function() return hum.SeatPart == nil end, OPT.UnsitTimeout) then
+		pcall(function() seat:FindFirstChild("SeatWeld"):Destroy() end)
+		hum.Sit = false
+		if not waitUntil(function() return hum.SeatPart == nil end, 0.5) then return false end
+	end
+	task.wait(0.2)
+	return true
+end
+local function sitAgain(seat, hum, home)
+	local started = os.clock()
+	while S.alive and alive() and os.clock() - started < OPT.ResitTimeout do
+		if hum.SeatPart == seat then return true end
+		if not seat.Parent or (seat.Occupant and seat.Occupant ~= hum) then return false end
+		local root = getRoot()
+		if root and not hum.SeatPart then
+			root.CFrame = home + Vector3.new(0, 1, 0) -- jatuh ke dudukan agar sentuhan memicu duduk
+			pcall(function() seat:Sit(hum) end)
+		end
+		task.wait(0.6)
+	end
+	return hum.SeatPart == seat
+end
+
+-- Teleport singkat (HANYA bila diizinkan): pindah ke penjual, jual, kembali ke titik pancing.
+local function sellTeleport()
+	if not S.alive or S.tripBusy or not getRoot() or not alive() then return false end
+	-- Cek sebelum memulai perjalanan agar tidak teleport jika semua ikan favorit.
+	if #sellableList() == 0 then
+		S.msg = "Tidak ada ikan yang bisa dijual (semua favorit)"
+		S.cooldownUntil = os.clock() + OPT.SellCooldown
+		return false
+	end
+	S.tripBusy = true
+	local wasAuto = peek(Store.auto)
+	local tripChar, home, seat = lp.Character, nil, nil
+	local cooldown = OPT.SellFailCooldown
+	local ok, err = pcall(function()
+		autoOn(false)
+		if not waitUntil(function() return peek(Store.stage) == "idle" and peek(Store.play) == nil end, OPT.IdleTimeout) then
+			S.msg = "Teleport jual dibatalkan: pancing sedang berjalan"
+			return
+		end
+		-- Periksa ulang setelah menunggu; status favorit bisa berubah selama menunggu.
+		if #sellableList() == 0 then
+			S.msg = "Teleport dibatalkan: semua ikan favorit"
+			return
+		end
+		local root = getRoot()
+		local hum = tripChar and tripChar:FindFirstChildOfClass("Humanoid")
+		if not (S.alive and root and hum and alive() and lp.Character == tripChar) then return end
+		local spots = sellSpots(root.Position)
+		if #spots == 0 then S.msg = "Lokasi penjual belum diketahui" return end
+		-- pulang ke titik yang dikunci (posisi + arah ke air); bila duduk, ke posisi duduk
+		local back
+		local a = Lock.anchor
+		seat = hum.SeatPart
+		if not seat and a and a.char == tripChar then
+			back = CFrame.lookAt(a.pos, a.pos + a.look)
+		else
+			back = root.CFrame
+		end
+		if seat and not leaveSeat(hum) then
+			seat = nil
+			S.msg = "Teleport jual dibatalkan: tidak bisa berdiri dari kursi"
+			return
+		end
+		home = back
+		S.tripMoving = true
+		S.goHome = function()
+			S.goHome = nil
+			holdStop()
+			local r = getRoot()
+			if r and alive() and lp.Character == tripChar then
+				S.returnUntil = os.clock() + OPT.ReturnGuard
+				safe("pulang", function()
+					r.CFrame = home
+					r.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+				end)
+			end
+			restoreCollision()
+		end
+		local result
+		for i, spot in ipairs(spots) do
+			if spot.under then
+				holdAt(tripChar, spot.cf)
+			else
+				holdStop()
+				restoreCollision()
+				root.CFrame = spot.cf
+			end
+			task.wait(OPT.TeleportSettle)
+			waitUntil(atSeller, spot.under and OPT.UnderWait or OPT.AtSellerWait)
+			if not (S.alive and alive() and lp.Character == tripChar) then return end
+			if i == 1 and favoritePass() > 0 then task.wait(OPT.FavSettle) end -- ikan terakhir ikut dilindungi
+			if not S.alive then return end
+			if #sellableList() == 0 then S.msg = "Tidak ada ikan yang bisa dijual (semua favorit)" return end
+			local beforeId = currentSaleId()
+			local sentOk = safe("sell", Store.sell, { kind = "all" }, nil)
+			result = sentOk and readSale(beforeId) or nil
+			task.wait(0.2)
+			if not S.alive then return end
+			if not (result and result.why == "far") then
+				if result and result.ok then
+					cooldown = OPT.SellCooldown
+					S.lastSale = result
+					S.msg = ("Terjual %s ikan (%s) %s"):format(tostring(result.count), tostring(result.total),
+						spot.under and ("dari bawah tanah, " .. spot.depth .. " stud") or "di permukaan")
+					return
+				end
+				break
+			end
+		end
+		S.msg = "Jual (teleport) gagal: " .. tostring(result and result.why or "tanpa balasan")
+	end)
+	if not ok then lastErr = "sellTeleport: " .. tostring(err); S.errCount += 1 end
+	-- selalu pulang, juga bila terjadi error di tengah jalan (kecuali karakter mati / diganti)
+	if S.goHome then
+		S.goHome()
+		task.wait(OPT.TeleportSettle)
+		local hum = tripChar and tripChar:FindFirstChildOfClass("Humanoid")
+		if seat and hum and lp.Character == tripChar then
+			local okSit, sat = safe("duduk", sitAgain, seat, hum, home)
+			if not (okSit and sat) and S.alive then S.msg = S.msg .. " | duduk kembali gagal, duduk manual" end
+		end
+	end
+	holdStop()
+	restoreCollision()
+	S.tripMoving = false
+	S.lastTrip = os.clock()
+	S.cooldownUntil = os.clock() + cooldown
+	S.holdUntil = 0
+	if S.alive and (S.fishOn or wasAuto) then autoOn(true) end
+	S.tripBusy = false
+	return true
+end
+
+-- Jual dari tempat berdiri (tanpa teleport, auto pancing tidak dihentikan).
+local function sellInPlace()
+	if S.sellBusy or S.tripBusy then return end
+	S.sellBusy = true
+	local ok, err = pcall(function()
+		local added = favoritePass()
+		task.wait(added > 0 and OPT.FavSettle or 0.3)
+		if not S.alive then return end
+		if #sellableList() == 0 then
+			S.msg = "Tidak ada ikan yang bisa dijual (semua favorit)"
+			S.cooldownUntil = os.clock() + OPT.SellCooldown
+			return
+		end
+		local beforeId = currentSaleId()
+		local sentOk, sentErr = safe("sell", Store.sell, { kind = "all" }, nil)
+		local result = sentOk and readSale(beforeId) or nil
+		S.lastTrip = os.clock()
+		if not sentOk then
+			S.msg = "Gagal kirim jual: " .. tostring(sentErr)
+			S.cooldownUntil = os.clock() + OPT.SellFailCooldown
+		elseif not result then
+			S.msg = "Tidak ada balasan server untuk penjualan"
+			S.cooldownUntil = os.clock() + OPT.SellFailCooldown
+		elseif result.ok then
+			S.inPlaceOk = true
+			S.farUntil = 0
+			S.lastSale = result
+			S.msg = ("Terjual %s ikan (%s)"):format(tostring(result.count), tostring(result.total))
+			S.cooldownUntil = os.clock() + OPT.SellCooldown
+		elseif result.why == "far" then
+			S.inPlaceOk = false
+			S.farUntil = os.clock() + OPT.FarCooldown
+			local rt = getRoot()
+			S.farPos = rt and rt.Position or nil
+			S.cooldownUntil = os.clock() + OPT.SellCooldown
+			S.msg = "Teleport ke Mang Lupi..."
+			if S.allowTeleport then S.pendingTeleport = true end
+		else
+			S.msg = "Jual ditolak: " .. tostring(result.why)
+			S.cooldownUntil = os.clock() + OPT.SellFailCooldown
+		end
+	end)
+	if not ok then lastErr = "sellInPlace: " .. tostring(err); S.errCount += 1 end
+	S.sellBusy = false
+	if S.pendingTeleport then
+		S.pendingTeleport = false
+		task.spawn(sellTeleport)
+	end
+end
+
+local function sellTick()
+	-- catat lokasi saat berdiri di dekat penjual (cadangan untuk mode teleport)
+	if atSeller() and not S.tripBusy then -- posisi bawah tanah tidak boleh tercatat
+		local root = getRoot()
+		if root then S.sellerSeen = root.CFrame end
+	end
+	if not S.sellOn or S.sellBusy or S.tripBusy then return end
+	local now = os.clock()
+	if now < S.cooldownUntil or now - S.lastTrip < OPT.SellCooldown then return end
+	if now < S.farUntil and S.farPos then
+		-- sudah berpindah jauh sejak ditolak 'far': boleh dicoba lagi
+		local rt = getRoot()
+		if rt and (rt.Position - S.farPos).Magnitude > OPT.FarMoveRetry then S.farUntil = 0 end
+	end
+	if now < S.farUntil and not atSeller() and not S.allowTeleport then return end -- 'far' tanpa izin teleport: tunggu
+	S.threshold = math.clamp(S.wanted, 1, maxBag()) -- ikut berubah bila kapasitas tas berubah
+	local totalFish = #bagList()
+	local sellableFish = #sellableList()
+	if shouldSell(totalFish, sellableFish, S.threshold) then
+		task.spawn(sellInPlace)
+	end
+end
+
+-- ===== GUI (memakai komponen hub) =====
+local Theme = UI.theme
+local toggleRefreshers = {}
+local function addToggle(card, text, get, set)
+	toggleRefreshers[#toggleRefreshers + 1] = UI.toggle(card, text, get, function()
+		task.spawn(safe, text, set, not get()) -- handler game bisa menunggu lama; tampilan tidak ikut tertahan
+	end)
+end
+local function addButton(card, text, kind, fn)
+	return UI.button(card, text, kind, function() safe(text, fn) end)
+end
+
+local mainCard = UI.card(page, "AUTO PANCING")
+addToggle(mainCard, "Auto pancing", function() return S.fishOn end, setFish)
+
+-- ----- ISI TAS (hanya tampilan; logika jual tidak membaca bagian ini) -----
+local INV_REFRESH = 0.15 -- detik
+local function inventoryStats(list)
+	local st = { slots = #list, favorite = 0, sellable = 0, rarity = {} }
+	for _, e in ipairs(list) do
+		local f = e.fish
+		if f then
+			if f.favorite then st.favorite += 1 else st.sellable += 1 end
+			local r = rarityOf(f)
+			if r then st.rarity[r] = (st.rarity[r] or 0) + 1 end
+		end
+	end
+	st.other = st.slots - st.favorite - st.sellable
+	return st
+end
+
+local bagCard = UI.card(page, "ISI TAS  •  LIVE")
+local function box(height, color)
+	local f = UI.place(bagCard, UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, height), BackgroundColor3 = color or Theme.white, BorderSizePixel = 0,
+		BackgroundTransparency = color and 0 or 1,
+	}, nil))
+	if color then UI.corner(f, 8) end
+	return f
+end
+local headRow = box(30)
+local countLabel = UI.label(headRow, { Size = UDim2.new(1, -70, 1, 0), Text = "0 / 0", TextSize = 22, Font = Enum.Font.GothamBlack })
+local percentPill = UI.label(headRow, {
+	Position = UDim2.new(1, -60, 0, 4), Size = UDim2.fromOffset(60, 22), Text = "0%", Font = Enum.Font.GothamBold,
+	BackgroundTransparency = 0, BackgroundColor3 = Theme.yellowSoft, TextXAlignment = Enum.TextXAlignment.Center,
+})
+UI.corner(percentPill, 11)
+local track = box(12, Theme.yellowSoft)
+local fill = UI.make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.yellow, BorderSizePixel = 0 }, track)
+UI.corner(fill, 8)
+local marker = UI.make("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(0, 3, 1, 6),
+	BackgroundColor3 = Theme.text, BorderSizePixel = 0, ZIndex = 3,
+}, track)
+local targetLabel = UI.label(box(16), { Size = UDim2.fromScale(1, 1), Text = "", TextSize = 11, TextColor3 = Theme.textMuted })
+local chipRow = box(40)
+local function chip(x, title)
+	local f = UI.make("Frame", {
+		Position = UDim2.new(x, x > 0 and 3 or 0, 0, 0), Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = Theme.cream,
+		BorderSizePixel = 0,
+	}, chipRow)
+	UI.corner(f, 8)
+	UI.stroke(f)
+	UI.label(f, { Position = UDim2.fromOffset(8, 3), Size = UDim2.new(1, -16, 0, 13), Text = title, TextSize = 10, TextColor3 = Theme.textMuted })
+	return UI.label(f, { Position = UDim2.fromOffset(8, 17), Size = UDim2.new(1, -16, 0, 19), Text = "0", TextSize = 16, Font = Enum.Font.GothamBlack })
+end
+local sellableValue = chip(0, "BISA DIJUAL")
+local favoriteValue = chip(0.5, "★ FAVORIT")
+local rarityRows = {}
+for _, r in ipairs(S.rarities) do
+	local row = box(20, Theme.cream)
+	local bar = UI.make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.yellowSoft, BorderSizePixel = 0 }, row)
+	UI.corner(bar, 8)
+	UI.label(row, { Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -60, 1, 0), Text = r.name, TextSize = 11, ZIndex = 2 })
+	local value = UI.label(row, {
+		Position = UDim2.new(1, -52, 0, 0), Size = UDim2.fromOffset(44, 20), Text = "0", TextSize = 11, ZIndex = 2,
+		Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Right,
+	})
+	row.Visible = false
+	rarityRows[r.name] = { row = row, bar = bar, value = value }
+end
+local emptyLabel = UI.label(box(18), { Size = UDim2.fromScale(1, 1), Text = "Belum ada ikan di tas", TextSize = 11, TextColor3 = Theme.textMuted })
+
+local lastBagView
+local function refreshBag()
+	local st = inventoryStats(bagList())
+	local max = maxBag()
+	local target = math.clamp(S.wanted, 1, max)
+	local key = { st.slots, max, target, tostring(S.sellOn), st.favorite, st.sellable }
+	for _, r in ipairs(S.rarities) do key[#key + 1] = st.rarity[r.name] or 0 end
+	key = table.concat(key, ",")
+	if key == lastBagView then return end
+	lastBagView = key
+	local ratio = math.clamp(st.slots / max, 0, 1)
+	local full = st.slots >= max
+	countLabel.Text = ("%d / %d"):format(st.slots, max)
+	countLabel.TextColor3 = full and Theme.danger or Theme.text
+	percentPill.Text = full and "PENUH" or (math.floor(ratio * 100) .. "%")
+	percentPill.BackgroundColor3 = full and Theme.dangerSoft or Theme.yellowSoft
+	fill.Size = UDim2.fromScale(ratio, 1)
+	fill.BackgroundColor3 = full and Theme.danger or Theme.yellow
+	marker.Position = UDim2.fromScale(target / max, 0.5)
+	marker.Visible = S.sellOn
+	if not S.sellOn then
+		targetLabel.Text = "Auto jual mati"
+	elseif st.slots >= target then
+		targetLabel.Text = ("Batas jual %d tercapai"):format(target)
+	else
+		targetLabel.Text = ("Jual otomatis di %d (kurang %d)"):format(target, target - st.slots)
+	end
+	sellableValue.Text = tostring(st.sellable)
+	favoriteValue.Text = tostring(st.favorite) .. (st.other > 0 and ("  (+" .. st.other .. " lain)") or "")
+	for name, ui in pairs(rarityRows) do
+		local n = st.rarity[name] or 0
+		ui.row.Visible = n > 0
+		ui.value.Text = tostring(n)
+		ui.bar.Size = UDim2.fromScale(st.slots > 0 and n / st.slots or 0, 1)
+	end
+	emptyLabel.Parent.Visible = st.slots == 0
+	S.counts = st.rarity
+	safe("rarity", S.refreshRarity or function() end)
+end
+local nextBagRefresh = 0
+connect(RunService.Heartbeat, function()
+	if not S.alive or os.clock() < nextBagRefresh then return end
+	nextBagRefresh = os.clock() + INV_REFRESH
+	safe("tas", refreshBag)
+end)
+safe("tas", refreshBag)
+
+-- ===== gerbang role: untuk Basic, modul Auto Favorit & Auto Jual TIDAK PERNAH
+-- dibangun (tidak ada toggle, tidak ada loop baca threshold, tidak ada tombol
+-- jual manual). Auto Pancing di atas sama sekali tidak digerbangi. =====
+local refreshRarity, refreshThr
+if Role.tier == "Basic" then
+	local lockCard = UI.card(page, "FAVORIT & JUAL TERKUNCI")
+	UI.place(lockCard, UI.label(nil, {
+		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
+		Text = "Auto Favorit dan Auto Jual khusus role Premium/Owner. Role kamu saat ini: Basic. Auto Pancing di atas tetap aktif penuh.",
+	}))
+	S.favOn, S.sellOn = false, false
+	refreshRarity = function() end
+	refreshThr = function() end
+	S.refreshRarity = refreshRarity
+else
+-- ----- AUTO FAVORIT -----
+local favCard = UI.card(page, "AUTO FAVORIT")
+addToggle(favCard, "Auto favorit", function() return S.favOn end, function(v) S.favOn = v end)
+local dropOpen = false
+local dropBtn = UI.place(favCard, UI.rawButton(nil, "", UDim2.new(1, 0, 0, 34), "plain"))
+local dropList = UI.place(favCard, UI.make("Frame", {
+	Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.cream,
+	BorderSizePixel = 0, Visible = false,
+}, nil))
+UI.corner(dropList, 8)
+UI.padding(dropList, 4, 4)
+UI.make("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, dropList)
+local rarityButtons = {}
+function refreshRarity()
+	local picked = {}
+	for _, r in ipairs(S.rarities) do
+		local on = S.selected[r.name] == true
+		if on then picked[#picked + 1] = r.name end
+		local b = rarityButtons[r.name]
+		if b then
+			b.Text = (on and "  ☑  " or "  ☐  ") .. r.name .. "  (" .. (S.counts and S.counts[r.name] or 0) .. ")"
+			b.BackgroundColor3 = on and Theme.yellow or Theme.white
+		end
+	end
+	local label = #picked == 0 and "belum dipilih" or (#picked <= 2 and table.concat(picked, ", ") or (#picked .. " dipilih"))
+	dropBtn.Text = "Rarity: " .. label .. (dropOpen and "  ▲" or "  ▼")
+end
+for i, r in ipairs(S.rarities) do
+	local b = UI.rawButton(dropList, "", UDim2.new(1, 0, 0, 28), "plain")
+	b.LayoutOrder = i
+	b.TextXAlignment = Enum.TextXAlignment.Left
+	rarityButtons[r.name] = b
+	connect(b.Activated, function()
+		S.selected[r.name] = not S.selected[r.name] or nil
+		safe("rarity", refreshRarity)
+	end)
+end
+if #S.rarities == 0 then
+	UI.label(dropList, { Size = UDim2.new(1, 0, 0, 28), Text = "Daftar rarity tidak terbaca", TextColor3 = Theme.danger })
+end
+connect(dropBtn.Activated, function()
+	dropOpen = not dropOpen
+	dropList.Visible = dropOpen
+	safe("rarity", refreshRarity)
+end)
+S.refreshRarity = refreshRarity
+refreshRarity()
+addButton(favCard, "★ Favorit sekarang", "soft", function()
+	local n = favoritePass()
+	S.msg = "Favorit: " .. n .. " ikan dikirim"
+end)
+
+-- ----- AUTO JUAL -----
+local sellCard = UI.card(page, "AUTO JUAL")
+addToggle(sellCard, "Auto jual", function() return S.sellOn end, function(v) S.sellOn = v end)
+local thrRow = UI.place(sellCard, UI.make("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = Theme.cream, BorderSizePixel = 0 }, nil))
+UI.corner(thrRow, 8)
+local thrLabel = UI.label(thrRow, { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -90, 1, 0), Text = "" })
+local thrBox = UI.make("TextBox", {
+	Position = UDim2.new(1, -74, 0, 4), Size = UDim2.fromOffset(70, 28), BackgroundColor3 = Theme.white,
+	TextColor3 = Theme.text, Text = tostring(S.threshold), PlaceholderText = "jumlah", TextSize = 14,
+	Font = Enum.Font.GothamBold, BorderSizePixel = 0, ClearTextOnFocus = false,
+}, thrRow)
+UI.corner(thrBox, 8)
+UI.stroke(thrBox, Theme.yellowDeep, 1)
+local thrEditing = false
+function refreshThr()
+	local max = maxBag()
+	S.threshold = math.clamp(S.wanted, 1, max)
+	thrLabel.Text = ("Jual saat tas berisi (maks %d)"):format(max)
+	if not thrEditing then thrBox.Text = tostring(S.threshold) end
+end
+connect(thrBox.Focused, function() thrEditing = true end)
+connect(thrBox.FocusLost, function()
+	thrEditing = false
+	safe("input", function()
+		local n = parseThreshold(thrBox.Text, maxBag())
+		if n then S.wanted = n else S.msg = "Isi angka 1 sampai " .. maxBag() end
+		refreshThr()
+	end)
+end)
+refreshThr()
+addButton(sellCard, "Jual sekarang", "yellow", function() task.spawn(sellInPlace) end)
+end
+
+-- ===== loop utama =====
+
+-- ===== worker terpisah + supervisor (satu kegagalan tidak mematikan fitur lain) =====
+local workers = {}
+local function spawnWorker(w)
+	w.beat = os.clock()
+	w.thread = task.spawn(function()
+		while S.alive and w.gen == w.myGen do
+			w.beat = os.clock()
+			w.runs += 1
+			safe(w.name, w.fn)
+			task.wait(w.interval)
+		end
+	end)
+end
+local function addWorker(name, interval, fn)
+	local w = { name = name, interval = interval, fn = fn, runs = 0, gen = 0 }
+	w.myGen = 0
+	workers[name] = w
+	spawnWorker(w)
+	return w
+end
+local function restartWorker(w)
+	w.gen += 1                       -- thread lama berhenti sendiri di iterasi berikutnya
+	w.myGen = w.gen
+	if w.thread and task.cancel then pcall(task.cancel, w.thread) end
+	spawnWorker(w)
+end
+
+local function counts()
+	local c = {}
+	for _, e in ipairs(bagList()) do
+		if e.fish then
+			local r = rarityOf(e.fish)
+			if r then c[r] = (c[r] or 0) + 1 end
+		end
+	end
+	S.counts = c
+end
+env.FishAutoWorkers = workers
+-- gerbang role, lapis kedua: untuk Basic, loop fav/jual tidak pernah dijadwalkan
+-- sama sekali, terlepas dari nilai S.favOn/S.sellOn kapan pun itu diubah.
+if Role.tier ~= "Basic" then
+	addWorker("fav", OPT.TickSecs, function()
+		if S.favOn then favoritePass() end
+	end)
+end
+addWorker("fish", OPT.TickSecs, fishTick)
+if Role.tier ~= "Basic" then
+	addWorker("sell", 1, sellTick)
+end
+addWorker("ui", OPT.TickSecs, function()
+	safe("counts", counts)
+	for _, refresh in ipairs(toggleRefreshers) do safe("toggle", refresh) end
+	safe("rarity", refreshRarity)
+	safe("thr", refreshThr)
+	if S.msg ~= S.loggedMsg then -- tanpa kotak status: pesan jual/kursi tetap bisa dibaca di console
+		S.loggedMsg = S.msg
+		print("[FishAuto] " .. S.msg)
+	end
+	UI.setBadge(S.fishOn and "● Auto pancing ON" or nil)
+end)
+addWorker("supervisor", 2, function()
+	for name, w in pairs(workers) do
+		if name ~= "supervisor" and S.alive then
+			local dead = w.thread and coroutine.status(w.thread) == "dead"
+			if dead or os.clock() - w.beat > OPT.WorkerTimeout then restartWorker(w) end
+		end
+	end
+end)
+
+-- ===== cleanup (satu jalur) =====
+env.FishAutoCleanup = function()
+	if not S.alive then return end
+	S.alive = false
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	pcall(function() RunService:UnbindFromRenderStep("FishAutoPerfect") end)
+	S.fightActive = false
+	if S.fishOn then pcall(autoOn, false) end
+	if S.goHome then pcall(S.goHome) end -- ditutup saat masih di bawah tanah
+	releaseLock()
+	if Service and origAutoState then Service.autoState = origAutoState end
+	if FightDriver and origFightStart then FightDriver.start = origFightStart end
+	for _, restore in ipairs(Cast.restores) do pcall(restore) end
+	env.FishAutoCleanup = nil
+	env.FishAutoWorkers = nil
+end
+S.msg = "Siap."
+return true
+end
+
+-- ===================================================================
+-- FITUR LABIRIN
+-- Seed labirin sekarang memakai kunci rahasia server, jadi labirin TIDAK
+-- bisa dibuat ulang di klien. Peta dibangun dari sel yang dikirim server
+-- (paket "seen"), ditambah jejak jalan pemain.
+-- ===================================================================
+local function startMaze(UI, page)
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+-- ===== gerbang role: untuk selain Premium/Owner, modul Labirin TIDAK PERNAH dibangun =====
+if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+	local lockCard = UI.card(page, "LABIRIN TERKUNCI")
+	UI.place(lockCard, UI.label(nil, {
+		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
+		Text = "Fitur Labirin khusus role Premium/Owner. Role kamu saat ini: " .. tostring(Role.tier) .. ".",
+	}))
+	return true
+end
+
+-- ===== bersihkan instance lama (script ini dan script versi pertama) =====
+if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
+if env.MazeHelperCleanup then pcall(env.MazeHelperCleanup) end
+do
+	local function destroyNamed(parent, name)
+		pcall(function()
+			local x = parent and parent:FindFirstChild(name)
+			if x then x:Destroy() end
+		end)
+	end
+	destroyNamed(Workspace, "MazeHelperTrail")
+	destroyNamed(Workspace, "MazeNav")
+	local roots = {}
+	pcall(function() if gethui then roots[#roots + 1] = gethui() end end)
+	pcall(function() roots[#roots + 1] = game:GetService("CoreGui") end)
+	pcall(function() roots[#roots + 1] = lp:FindFirstChild("PlayerGui") end)
+	for _, r in ipairs(roots) do
+		destroyNamed(r, "MazeHelperGui")
+		destroyNamed(r, "MazeNavGui")
+	end
+end
+
+local OPT = {
+	MapSmall = 170, MapLarge = 320,
+	ShowFootprints = false, -- true: sel yang sudah dilewati ditandai di minimap
+	HeadBehind = 0.5, -- bagian sel di belakang pusat sel yang masih boleh jadi awal jalur
+	ZoomStart = 3,
+	ThirdZoom = 12,
+	ScanSecs = 3, -- jeda antar pencarian data peta game lewat getgc (hanya sampai ketemu)
+	BrightAmbient = Color3.fromRGB(215, 215, 225),
+	PathColor = Color3.fromRGB(0, 255, 255),
+	VisitedColor = Color3.fromRGB(255, 196, 0),
+	MarkColor = Color3.fromRGB(255, 60, 60),
+	ExitColor = Color3.fromRGB(80, 255, 120),
+	PocongColor = Color3.fromRGB(255, 40, 40),
+	PlayerColor = Color3.fromRGB(255, 255, 255),
+	ChaseColor = Color3.fromRGB(255, 204, 0), -- jalur ke pemain yang disusul (kuning); jalur utama tetap biru
+	PocongWarn = 40, -- stud
+}
+
+-- ===== modul game (dibaca langsung, jadi ukuran/origin selalu mengikuti build) =====
+local Cfg, Rules, Sight, loadError
+do
+	local ok, err = pcall(function()
+		local shared = ReplicatedStorage:WaitForChild("Shared", 10)
+		local data = shared:WaitForChild("Data", 10)
+		local modules = shared:WaitForChild("Modules", 10)
+		Cfg = require(data:WaitForChild("Maze", 10))
+		Rules = require(modules:WaitForChild("MazeRules", 10))
+		Sight = require(modules:WaitForChild("MazeSight", 10))
+	end)
+	if not ok or not (Cfg and Rules and Sight) then loadError = tostring(err or "modul tidak lengkap") end
+end
+if loadError then
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification",
+			{ Title = "MazeNav", Text = "Gagal memuat modul game: " .. loadError, Duration = 10 })
+	end)
+	return
+end
+
+-- BRAIN-BEGIN (logika murni: peta yang diketahui dan pencarian jalur)
+local function makeBrain(Rules, Sight, Cfg)
+	local B = {}
+	local SIZE = Cfg.SIZE
+	local COUNT = SIZE * SIZE
+	local DIRS = { { -1, 0, 1 }, { 1, 0, 2 }, { 0, -1, 4 }, { 0, 1, 8 } } -- sama dengan Sight.SIDE
+	local UNKNOWN_COST = 3
+	local DEPTH_BIAS = 0.5 -- seberapa kuat jelajah mengutamakan sel yang jauh dari pintu
+
+	function B.idx(x, y) return x + y * SIZE + 1 end
+	function B.xy(i) return (i - 1) % SIZE, (i - 1) // SIZE end
+	function B.edgeKey(a, b)
+		local lo, hi = math.min(a, b), math.max(a, b)
+		return lo * 2 + ((hi - lo == 1) and 0 or 1)
+	end
+	local function step(i, d)
+		local x, y = B.xy(i)
+		local nx, ny = x + d[1], y + d[2]
+		if nx < 0 or ny < 0 or nx >= SIZE or ny >= SIZE then return nil end
+		return B.idx(nx, ny)
+	end
+
+	function B.new()
+		return { edge = {}, solid = {}, cell = {}, things = {}, version = 0, cells = 0, dirty = {} }
+	end
+
+	-- solid = berasal dari data server; jejak pemain tidak boleh menimpanya.
+	-- Mengembalikan false bila data server bertentangan dengan data server sebelumnya (labirin lain).
+	function B.setEdge(map, a, b, open, fromServer)
+		local k = B.edgeKey(a, b)
+		if map.solid[k] and not fromServer then return true end
+		local old = map.edge[k]
+		local conflict = fromServer and map.solid[k] and old ~= open
+		if old ~= open then
+			map.edge[k] = open
+			map.dirty[k] = true
+			map.version += 1
+		end
+		if fromServer then map.solid[k] = true end
+		return not conflict
+	end
+
+	function B.learnCell(map, i, sides)
+		if type(i) ~= "number" or i < 1 or i > COUNT or i % 1 ~= 0 then return true end
+		local fine = true
+		for _, d in DIRS do
+			local n = step(i, d)
+			if n and not B.setEdge(map, i, n, bit32.btest(sides, d[3]), true) then fine = false end
+		end
+		if not map.cell[i] then
+			map.cell[i] = true
+			map.cells += 1
+			map.version += 1
+		end
+		return fine
+	end
+
+	function B.addThing(map, kind, cell)
+		if type(kind) ~= "number" or type(cell) ~= "number" or cell < 1 or cell > COUNT then return end
+		if map.things[kind] ~= cell then
+			map.things[kind] = cell
+			map.version += 1
+		end
+	end
+
+	-- view = { maze, known } milik game (MazeSight.view)
+	function B.learnView(map, view, things)
+		local fine = true
+		for i, v in view.known do
+			if v == true and not map.cell[i] then
+				local x, y = B.xy(i)
+				if not B.learnCell(map, i, Sight.sides(view.maze, x, y)) then fine = false end
+			end
+		end
+		if things then
+			for _, t in things do B.addThing(map, t.kind, t.cell) end
+		end
+		return fine
+	end
+
+	-- BFS hanya lewat bukaan yang sudah pasti
+	function B.flood(map, from)
+		local dist, prev, queue = { [from] = 0 }, {}, { from }
+		local head = 1
+		while head <= #queue do
+			local i = queue[head]
+			head += 1
+			for _, d in DIRS do
+				local n = step(i, d)
+				if n and dist[n] == nil and map.edge[B.edgeKey(i, n)] == true then
+					dist[n], prev[n] = dist[i] + 1, i
+					queue[#queue + 1] = n
+				end
+			end
+		end
+		return dist, prev, queue
+	end
+
+	local function unwind(prev, from, to)
+		local path = { to }
+		while path[#path] ~= from do path[#path + 1] = prev[path[#path]] end
+		local out = {}
+		for i = #path, 1, -1 do out[#out + 1] = path[i] end
+		return out
+	end
+
+	-- rute optimis: sisi belum diketahui dianggap bisa dilewati dengan biaya lebih mahal
+	function B.hopeful(map, from, goal)
+		local cost, prev, done = { [from] = 0 }, {}, {}
+		local buckets, level, pending = { [0] = { from } }, 0, 1
+		while pending > 0 do
+			local list = buckets[level]
+			if list then
+				local n = 1
+				while n <= #list do
+					local i = list[n]
+					n += 1
+					pending -= 1
+					if not done[i] and cost[i] == level then
+						done[i] = true
+						if i == goal then return unwind(prev, from, goal) end
+						for _, d in DIRS do
+							local j = step(i, d)
+							if j then
+								local e = map.edge[B.edgeKey(i, j)]
+								if e ~= false then
+									local c = level + (e and 1 or UNKNOWN_COST)
+									if cost[j] == nil or c < cost[j] then
+										cost[j], prev[j] = c, i
+										buckets[c] = buckets[c] or {}
+										table.insert(buckets[c], j)
+										pending += 1
+									end
+								end
+							end
+						end
+					end
+				end
+				buckets[level] = nil
+			end
+			level += 1
+		end
+		return nil
+	end
+
+	-- Hasil: { path = {idx...}, complete = bool, mode = "exact"|"toward"|"explore"|"none", frontier = idx? }
+	-- path HANYA berisi bukaan yang sudah pasti, jadi garisnya tidak pernah menembus dinding.
+	function B.plan(map, from, goal, keep)
+		local dist, prev, order = B.flood(map, from)
+		if goal then
+			if dist[goal] then
+				return { path = unwind(prev, from, goal), complete = true, mode = "exact" }
+			end
+			local guess = B.hopeful(map, from, goal)
+			if guess then
+				local path = { from }
+				for k = 2, #guess do
+					if map.edge[B.edgeKey(guess[k - 1], guess[k])] ~= true then break end
+					path[#path + 1] = guess[k]
+				end
+				return { path = path, complete = false, mode = "toward", remain = #guess - #path }
+			end
+		end
+		-- jelajah: sel tepi terdekat, diutamakan yang makin jauh dari pintu (exit = titik terjauh dari pintu)
+		local depth = B.flood(map, B.idx(Cfg.DOOR.x, Cfg.DOOR.y))
+		local best, bestScore, keepScore
+		for _, i in order do
+			-- server baru mengirim isi sel (termasuk bola) setelah sel itu terlihat
+			if i ~= from and not map.cell[i] then
+				local score = dist[i] - DEPTH_BIAS * (depth[i] or 0)
+				if i == keep then keepScore = score end
+				if not bestScore or score < bestScore then best, bestScore = i, score end
+			end
+		end
+		if keepScore and keepScore <= bestScore + 6 then best = keep end
+		if not best then return { path = { from }, complete = false, mode = "none" } end
+		return { path = unwind(prev, from, best), complete = false, mode = "explore", frontier = best }
+	end
+
+	-- daftar sel -> titik belok saja (untuk digambar)
+	function B.corners(path)
+		local pts = {}
+		for k, i in ipairs(path) do
+			local keep = k == 1 or k == #path
+			if not keep then keep = (i - path[k - 1]) ~= (path[k + 1] - i) end
+			if keep then
+				local x, y = B.xy(i)
+				pts[#pts + 1] = { x = x, y = y }
+			end
+		end
+		return pts
+	end
+
+	-- wadah peta milik MazeServiceClient: { [round % 256] = { view, things, slices } }
+	function B.isRecord(r)
+		if type(r) ~= "table" then return false end
+		local view = rawget(r, "view")
+		if type(view) ~= "table" or type(rawget(r, "things")) ~= "table" or type(rawget(r, "slices")) ~= "table" then
+			return false
+		end
+		local maze = rawget(view, "maze")
+		return type(rawget(view, "known")) == "table" and type(maze) == "table" and rawget(maze, "size") == SIZE
+	end
+	function B.isContainer(t)
+		local k, v = next(t)
+		if type(k) ~= "number" or k < 0 or k > 255 or k % 1 ~= 0 then return false end
+		return B.isRecord(v)
+	end
+	-- hanya ronde berjalan: tabel ronde lama tidak boleh masuk ke peta baru
+	function B.pickRecord(container, round)
+		local r = rawget(container, round % 256)
+		return B.isRecord(r) and r or nil
+	end
+
+	-- paket "seen" mentah; ditolak bila panjang/ronde tidak cocok persis
+	function B.readPacket(buf, round)
+		local ok, msg = pcall(Sight.unpack, buf)
+		if not ok or not msg then return nil end
+		if msg.tag ~= round % 256 then return nil end
+		local okP, again = pcall(Sight.pack, msg)
+		if not okP or buffer.len(again) ~= buffer.len(buf) then return nil end
+		return msg
+	end
+
+	return B
+end
+-- BRAIN-END
+
+local Brain = makeBrain(Rules, Sight, Cfg)
+local O = Cfg.ORIGIN
+local SIZE, PITCH, WALL = Cfg.SIZE, Cfg.PITCH, Cfg.WALL
+local TOTAL = SIZE * PITCH + WALL
+
+local function cellCenter(cx, cy)
+	local half = WALL + (PITCH - WALL) / 2
+	return cx * PITCH + half, cy * PITCH + half
+end
+
+-- kind bola: 0 = bola EXIT, 1.. = indeks Cfg.SPIRITS (dari claimBall di MazeServiceClient)
+local TARGETS = { { name = "EXIT", kind = 0, color = OPT.ExitColor } }
+for i, def in ipairs(Cfg.SPIRITS) do
+	TARGETS[#TARGETS + 1] = { name = def.name, kind = i, color = def.core }
+end
+
+-- ===== state =====
+local S = {
+	alive = true, map = Brain.new(), round = nil,
+	targetIdx = 1, cell = nil, plan = nil, planKey = nil, keep = nil, hintPts = nil, head = nil,
+	visited = {}, marks = {}, beacons = {}, beaconKey = nil,
+	lastErr = nil, early = {},
+	container = nil, lastScan = -1e9, scans = 0, packets = 0, hookCalls = 0, remoteName = nil,
+	chase = nil, chaseList = {}, chaseLines = {}, chaseHead = nil, chasePts = nil, chaseKey = nil, statusExtra = 0,
+	last = {}, -- sel terakhir tiap pemain: { i, t }
+	pocongs = {}, nearestPocong = nil,
+}
+local opt = {
+	nav = false, -- sakelar utama: semua fitur navigasi diam sampai dinyalakan
+	minimap = true, big = false, follow = true, path = true, pocong = true,
+	beacons = true, learnOthers = true, bright = false, third = false,
+}
+local zoom = OPT.ZoomStart
+local connections = {}
+local cleanup
+
+local function connect(sig, fn)
+	local c = sig:Connect(fn)
+	connections[#connections + 1] = c
+	return c
+end
+local function safe(name, fn, ...)
+	local ok, e = pcall(fn, ...)
+	if not ok then S.lastErr = name .. ": " .. tostring(e) end
+	return ok
+end
+local function getRoot()
+	local ch = lp.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+local function nowRound()
+	return Rules.round(Workspace:GetServerTimeNow())
+end
+
+-- ===== folder 3D (hanya terlihat di klien Anda) =====
+local navFolder = Instance.new("Folder")
+navFolder.Name = "MazeNav"
+navFolder.Parent = Workspace
+local function subFolder(name)
+	local f = Instance.new("Folder")
+	f.Name = name
+	f.Parent = navFolder
+	return f
+end
+local pathFolder, markFolder, beaconFolder = subFolder("Path"), subFolder("Marks"), subFolder("Beacons")
+local chaseFolder, tagFolder = subFolder("Chase"), subFolder("Tags")
+
+-- ===== GUI =====
+local Theme = UI.theme
+local function make(class, props, parent)
+	local i = Instance.new(class)
+	for k, v in pairs(props) do i[k] = v end
+	i.Parent = parent
+	return i
+end
+local gui = UI.gui
+
+local function makeDraggable(handle, target)
+	local dragInput, dragStart, startPos
+	connect(handle.InputBegan, function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1 then
+			dragInput, dragStart, startPos = input, input.Position, target.Position
+		end
+	end)
+	connect(UIS.InputChanged, function(input)
+		if not dragInput then return end
+		local mouse = dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			and input.UserInputType == Enum.UserInputType.MouseMovement
+		if input == dragInput or mouse then
+			local d = input.Position - dragStart
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+	connect(UIS.InputEnded, function(input)
+		if dragInput and (input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+			dragInput = nil
+		end
+	end)
+end
+
+-- Minimap: kartu berisi judul (bisa digeser), holder (peta, clip) dan statusBar di bawahnya
+local MAP_HEAD, MAP_PAD, STATUS_H = 26, 6, 66
+local mapPx = OPT.MapSmall
+local mapBox = make("Frame", {
+	Size = UDim2.fromOffset(mapPx + MAP_PAD * 2, MAP_HEAD + mapPx + STATUS_H + MAP_PAD), AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -8, 0, 56), BackgroundColor3 = Theme.white, BorderSizePixel = 0, Active = true, ZIndex = 10,
+}, gui)
+UI.corner(mapBox, 12)
+UI.stroke(mapBox, Theme.yellowDeep, 2)
+local mapHead = make("TextLabel", {
+	Position = UDim2.fromOffset(MAP_PAD, 3), Size = UDim2.new(1, -MAP_PAD * 2, 0, MAP_HEAD - 6),
+	BackgroundColor3 = Theme.yellow, BorderSizePixel = 0, Text = "🧭 PETA LABIRIN", TextSize = 11,
+	Font = Enum.Font.GothamBlack, TextColor3 = Theme.text, Active = true,
+}, mapBox)
+UI.corner(mapHead, 7)
+local holder = make("Frame", {
+	Position = UDim2.fromOffset(MAP_PAD, MAP_HEAD), Size = UDim2.fromOffset(mapPx, mapPx), BackgroundColor3 = Theme.mapBg,
+	BorderSizePixel = 0, ClipsDescendants = true, Active = true,
+}, mapBox)
+UI.stroke(holder, Theme.line, 1)
+local statusBar = make("TextLabel", {
+	Position = UDim2.fromOffset(MAP_PAD, MAP_HEAD + mapPx + 4), Size = UDim2.fromOffset(mapPx, STATUS_H - 2),
+	BackgroundColor3 = Theme.yellowSoft, BorderSizePixel = 0,
+	TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+	TextSize = 11, Font = Enum.Font.GothamMedium, TextColor3 = Theme.text, Text = "...",
+}, mapBox)
+UI.corner(statusBar, 8)
+UI.padding(statusBar, 6, 3)
+makeDraggable(holder, mapBox)
+makeDraggable(mapHead, mapBox)
+
+local world = make("Frame", {
+	Size = UDim2.fromOffset(mapPx, mapPx), Position = UDim2.fromOffset(0, 0), BackgroundTransparency = 1,
+}, holder)
+local function layer(z)
+	return make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = z }, world)
+end
+local layerWalls, layerVisited, layerPath, layerMarks, layerPoi, layerPocong =
+	layer(1), layer(2), layer(3), layer(4), layer(5), layer(6)
+local layerChase, layerPlayers = layer(3), layer(7)
+local playerMark = make("TextLabel", {
+	Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1,
+	Text = "▲", TextSize = 18, Font = Enum.Font.GothamBold, TextColor3 = Theme.mapPlayer,
+	TextStrokeColor3 = Theme.white, TextStrokeTransparency = 0, ZIndex = 10,
+}, world)
+
+local function rect(parent, cx, cz, sx, sz, color, transp)
+	return make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(cx / TOTAL, cz / TOTAL),
+		Size = UDim2.fromScale(sx / TOTAL, sz / TOTAL), BackgroundColor3 = color,
+		BackgroundTransparency = transp or 0, BorderSizePixel = 0,
+	}, parent)
+end
+local function pip(parent, cx, cz, px, color, round)
+	local f = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(cx / TOTAL, cz / TOTAL),
+		Size = UDim2.fromOffset(px, px), BackgroundColor3 = color, BorderSizePixel = 0,
+	}, parent)
+	make("UICorner", { CornerRadius = round and UDim.new(1, 0) or UDim.new(0, 2) }, f)
+	make("UIStroke", { Color = Theme.text, Thickness = 1 }, f) -- agar warna terang tetap terlihat di peta putih
+	return f
+end
+local function clearLayer(l) for _, c in ipairs(l:GetChildren()) do c:Destroy() end end
+
+-- ===== dinding di minimap: hanya yang sudah diketahui, diperbarui bertahap =====
+local wallFrames = {}
+local function drawBorder()
+	local full = SIZE * PITCH + WALL
+	local half = WALL / 2
+	rect(layerWalls, full / 2, half, full, WALL, Theme.mapWall)
+	rect(layerWalls, full / 2, full - half, full, WALL, Theme.mapWall)
+	rect(layerWalls, half, full / 2, WALL, full, Theme.mapWall)
+	local before = Cfg.DOOR.y * PITCH + WALL
+	local after = (Cfg.DOOR.y + 1) * PITCH
+	rect(layerWalls, full - half, before / 2, WALL, before, Theme.mapWall)
+	rect(layerWalls, full - half, (after + full) / 2, WALL, full - after, Theme.mapWall)
+	local dx, dz = cellCenter(Cfg.DOOR.x, Cfg.DOOR.y)
+	pip(layerWalls, dx, dz, 8, Theme.mapDoor, false)
+end
+local function clearWalls()
+	clearLayer(layerWalls)
+	wallFrames = {}
+	drawBorder()
+end
+local function updateWalls()
+	local map = S.map
+	local made = 0
+	for k in map.dirty do
+		local lo, vertical = k // 2, k % 2 == 1
+		local x, y = Brain.xy(lo)
+		local open = map.edge[k]
+		if open == false and not wallFrames[k] then
+			if vertical then
+				wallFrames[k] = rect(layerWalls, x * PITCH + (PITCH + WALL) / 2, (y + 1) * PITCH + WALL / 2, PITCH + WALL, WALL, Theme.mapWall)
+			else
+				wallFrames[k] = rect(layerWalls, (x + 1) * PITCH + WALL / 2, y * PITCH + (PITCH + WALL) / 2, WALL, PITCH + WALL, Theme.mapWall)
+			end
+			made += 1
+		elseif open == true and wallFrames[k] then
+			wallFrames[k]:Destroy()
+			wallFrames[k] = nil
+		end
+		map.dirty[k] = nil
+		if made >= 200 then break end
+	end
+end
+
+-- ===== jalur, jejak, tanda =====
+-- awal segmen pertama = proyeksi pemain pada segmen itu, sehingga bagian di belakang kaki hilang
+local function headStart(ax, az, bx, bz, px, pz, behind)
+	local dx, dz = bx - ax, bz - az
+	local len = math.sqrt(dx * dx + dz * dz)
+	if len < 1e-6 then return ax, az end
+	local t = ((px - ax) * dx + (pz - az) * dz) / len
+	t = math.clamp(t, -behind, len)
+	return ax + dx / len * t, az + dz / len * t
+end
+
+local PATH_T = 4.5
+local function placeHead(h, sx, sz)
+	local bx, bz = h.bx, h.bz
+	local len = math.abs(bx - sx) + math.abs(bz - sz)
+	local ux, uz = 0, 0
+	if len > 1e-6 then ux, uz = (bx - sx) / len, (bz - sz) / len end
+	-- ujung depan dilebihkan agar sudut tersambung; ujung belakang tidak
+	local T = h.t or PATH_T
+	local cx, cz = (sx + bx + ux * T / 2) / 2, (sz + bz + uz * T / 2) / 2
+	local wide, tall = T, T
+	if ux ~= 0 then wide = len + T / 2 elseif uz ~= 0 then tall = len + T / 2 end
+	h.frame.Position = UDim2.fromScale(cx / TOTAL, cz / TOTAL)
+	h.frame.Size = UDim2.fromScale(wide / TOTAL, tall / TOTAL)
+	local wa = Vector3.new(O.X + sx, h.wb.Y, O.Z + sz)
+	local d = h.wb - wa
+	local visible = d.Magnitude > 0.2
+	h.frame.Visible = visible
+	h.part.Transparency = visible and 0 or 1
+	if visible then
+		h.part.Size = Vector3.new(0.45, 0.06, d.Magnitude + 0.2)
+		h.part.CFrame = CFrame.lookAt((wa + h.wb) / 2, h.wb)
+	end
+end
+local function trim(h, root)
+	if not h or not root then return end
+	local sx, sz = headStart(h.ax, h.az, h.bx, h.bz, root.Position.X - O.X, root.Position.Z - O.Z, h.behind)
+	placeHead(h, sx, sz)
+end
+
+-- menggambar satu rute (minimap + lantai); mengembalikan segmen pertama
+local function drawRoute(pts, mapLayer, folder, mapColor, partColor, lift, thick)
+	local head
+	for i = 1, #pts - 1 do
+		local a, b = pts[i], pts[i + 1]
+		local ax, az = cellCenter(a.x, a.y)
+		local bx, bz = cellCenter(b.x, b.y)
+		local frame = rect(mapLayer, (ax + bx) / 2, (az + bz) / 2, math.abs(bx - ax) + thick, math.abs(bz - az) + thick, mapColor)
+		local wa = Rules.cellPosition(a.x, a.y) + Vector3.new(0, lift, 0)
+		local wb = Rules.cellPosition(b.x, b.y) + Vector3.new(0, lift, 0)
+		local d = wb - wa
+		if d.Magnitude > 0.01 then
+			local part = make("Part", {
+				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+				Material = Enum.Material.Neon, Color = partColor,
+				Size = Vector3.new(0.45, 0.06, d.Magnitude + 0.45), CFrame = CFrame.lookAt((wa + wb) / 2, wb),
+			}, folder)
+			if i == 1 then
+				head = { frame = frame, part = part, ax = ax, az = az, bx = bx, bz = bz, wb = wb, behind = PITCH * OPT.HeadBehind, t = thick }
+			end
+		end
+	end
+	return head
+end
+
+local function drawPath(pts)
+	pathFolder:ClearAllChildren()
+	clearLayer(layerPath)
+	S.head = nil
+	if not opt.path or not pts then return end
+	S.head = drawRoute(pts, layerPath, pathFolder, Theme.mapPath, OPT.PathColor, 0.08, PATH_T)
+end
+
+local function markVisited(idx, cx, cy)
+	if S.visited[idx] then return end
+	local lx, lz = cellCenter(cx, cy)
+	S.visited[idx] = rect(layerVisited, lx, lz, 6, 6, OPT.VisitedColor, 0.4)
+end
+
+local function toggleMark()
+	if not S.cell then return end
+	local idx = Brain.idx(S.cell.x, S.cell.y)
+	local m = S.marks[idx]
+	if m then
+		m.frame:Destroy(); m.part:Destroy(); S.marks[idx] = nil
+		return
+	end
+	local lx, lz = cellCenter(S.cell.x, S.cell.y)
+	local frame = pip(layerMarks, lx, lz, 9, OPT.MarkColor, false)
+	local part = make("Part", {
+		Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+		Material = Enum.Material.Neon, Color = OPT.MarkColor, Size = Vector3.new(1.2, 5, 1.2),
+		Position = Rules.cellPosition(S.cell.x, S.cell.y) + Vector3.new(0, 2.5, 0),
+	}, markFolder)
+	S.marks[idx] = { frame = frame, part = part }
+end
+
+-- ===== susul pemain lain di labirin (jalur kuning, terpisah dari jalur utama biru) =====
+local CHASE_T, CHASE_EXTRA = 3, 28
+local chaseMark = pip(world, 0, 0, 11, OPT.ChaseColor, true) -- posisi pemain yang disusul di minimap
+chaseMark.ZIndex = 8
+chaseMark.Visible = false
+local refreshChaseUi -- diisi di bagian GUI
+
+local function playerName(p)
+	return (p.DisplayName ~= nil and p.DisplayName ~= "") and p.DisplayName or p.Name
+end
+
+local function setStatusExtra(extra)
+	if S.statusExtra == extra then return end
+	S.statusExtra = extra
+	mapBox.Size = UDim2.fromOffset(mapPx + MAP_PAD * 2, MAP_HEAD + mapPx + STATUS_H + MAP_PAD + extra)
+	statusBar.Size = UDim2.fromOffset(mapPx, STATUS_H - 2 + extra)
+end
+
+-- pemain lain yang sedang berada di dalam labirin (sel terbaca oleh Rules.cellAt)
+local function playersInMaze()
+	local out = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp then
+			local ch = p.Character
+			local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+			if hrp and not (hum and hum.Health <= 0) then
+				local cx, cy = Rules.cellAt(hrp.Position)
+				if cx then out[#out + 1] = { player = p, name = playerName(p), x = cx, y = cy, pos = hrp.Position, root = hrp } end
+			end
+		end
+	end
+	table.sort(out, function(a, b) return a.name:lower() < b.name:lower() end)
+	return out
+end
+
+local function clearChasePath()
+	chaseFolder:ClearAllChildren()
+	clearLayer(layerChase)
+	S.chaseHead, S.chasePts, S.chaseKey = nil, nil, nil
+end
+
+-- ketuk: MATI -> pemain 1 -> pemain 2 -> ... -> MATI (hanya pemain yang sedang di labirin)
+local function chaseCycle()
+	local list = S.chaseList or {}
+	local idx = 0
+	for i, e in ipairs(list) do
+		if e.player == S.chase then idx = i end
+	end
+	if #list == 0 then
+		S.chase = nil
+	elseif S.chase == nil or idx == 0 then
+		S.chase = list[1].player
+	elseif idx >= #list then
+		S.chase = nil
+	else
+		S.chase = list[idx + 1].player
+	end
+	clearChasePath()
+	chaseMark.Visible = false
+	if S.chase == nil then setStatusExtra(0) end
+	if refreshChaseUi then refreshChaseUi() end
+end
+
+-- ===== penanda 3D menembus dinding (bola dan pemain) =====
+local function billboard(parent, name, color, adornee, height)
+	local bb = make("BillboardGui", {
+		Name = name, Size = UDim2.fromOffset(130, 40), AlwaysOnTop = true, Adornee = adornee,
+		StudsOffsetWorldSpace = Vector3.new(0, height, 0), Enabled = opt.beacons,
+	}, parent)
+	local text = make("TextLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 13,
+		TextColor3 = color, TextStrokeTransparency = 0.2, Text = name,
+	}, bb)
+	return bb, text
+end
+
+local function clearBeacons()
+	beaconFolder:ClearAllChildren()
+	clearLayer(layerPoi)
+	S.beacons, S.beaconKey = {}, nil
+end
+local function syncBeacons()
+	local key = ""
+	for _, t in ipairs(TARGETS) do key ..= ":" .. tostring(S.map.things[t.kind] or 0) end
+	if key == S.beaconKey then return end
+	clearBeacons()
+	S.beaconKey = key
+	for i, t in ipairs(TARGETS) do
+		local cell = S.map.things[t.kind]
+		if cell then
+			local x, y = Brain.xy(cell)
+			local part = make("Part", {
+				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+				Transparency = 1, Size = Vector3.new(0.2, 0.2, 0.2),
+				Position = Rules.cellPosition(x, y) + Vector3.new(0, Cfg.BALL_UP, 0),
+			}, beaconFolder)
+			local gui_, text = billboard(part, t.name, t.color, part, 1.5)
+			local lx, lz = cellCenter(x, y)
+			pip(layerPoi, lx, lz, 11, t.color, true)
+			S.beacons[i] = { part = part, gui = gui_, label = text }
+		end
+	end
+end
+
+local playerViews = {} -- [Player] = { dot, gui, label }
+local function dropPlayerView(p)
+	local v = playerViews[p]
+	if v then
+		v.dot:Destroy(); v.gui:Destroy()
+		playerViews[p] = nil
+	end
+end
+local function syncPlayers(list, root)
+	local seen = {}
+	for _, e in ipairs(list) do
+		seen[e.player] = true
+		local v = playerViews[e.player]
+		if v and v.root ~= e.root then dropPlayerView(e.player); v = nil end
+		if not v then
+			local gui_, text = billboard(tagFolder, e.name, OPT.PlayerColor, e.root, 3.5)
+			v = { dot = pip(layerPlayers, 0, 0, 8, OPT.PlayerColor, true), gui = gui_, label = text, root = e.root }
+			playerViews[e.player] = v
+		end
+		v.dot.Position = UDim2.fromScale((e.pos.X - O.X) / TOTAL, (e.pos.Z - O.Z) / TOTAL)
+		v.label.Text = ("%s\n%d st"):format(e.name, math.floor((e.pos - root.Position).Magnitude))
+	end
+	for p in pairs(playerViews) do
+		if not seen[p] then dropPlayerView(p) end
+	end
+end
+
+-- ===== pocong: folder Workspace.MazePocong (modul Pocongs), posisi = part "Root". Hanya dibaca. =====
+-- Game melepas model dari folder bila pocong lebih jauh dari Cfg.POCONG_NEAR stud.
+local function stepPocongs(root)
+	local folder = Workspace:FindFirstChild("MazePocong")
+	local nearest
+	local live = {}
+	for _, m in ipairs(folder and folder:GetChildren() or {}) do
+		local body = m:FindFirstChild("Root")
+		if body and Rules.outside(body.Position) == nil then
+			live[m] = true
+			local dot = S.pocongs[m]
+			if not dot then
+				dot = pip(layerPocong, 0, 0, 9, OPT.PocongColor, true)
+				S.pocongs[m] = dot
+			end
+			dot.Position = UDim2.fromScale((body.Position.X - O.X) / TOTAL, (body.Position.Z - O.Z) / TOTAL)
+			local dx, dz = body.Position.X - root.Position.X, body.Position.Z - root.Position.Z
+			local d = math.sqrt(dx * dx + dz * dz)
+			if not nearest or d < nearest then nearest = d end
+		end
+	end
+	for m, dot in pairs(S.pocongs) do
+		if not live[m] then
+			dot:Destroy()
+			S.pocongs[m] = nil
+		end
+	end
+	S.nearestPocong = opt.pocong and nearest or nil
+end
+
+-- ===== bola: folder Workspace.MazeOrbs (modul Orbs), nama model "Orb" / judul spirit =====
+local ORB_KIND = { Orb = 0 }
+for i, def in ipairs(Cfg.SPIRITS) do ORB_KIND[def.title] = i end
+local function readOrbs()
+	-- beberapa detik setelah shift, model ronde lama bisa masih ada
+	if Workspace:GetServerTimeNow() - S.round * Cfg.ROUND < 5 then return end
+	local folder = Workspace:FindFirstChild("MazeOrbs")
+	if not folder then return end
+	for _, m in ipairs(folder:GetChildren()) do
+		local kind = ORB_KIND[m.Name]
+		if kind then
+			local cx, cy = Rules.cellAt(m:GetPivot().Position)
+			if cx then Brain.addThing(S.map, kind, Brain.idx(cx, cy)) end
+		end
+	end
+end
+
+-- ===== sumber data peta =====
+local function resetKnowledge()
+	S.map = Brain.new()
+	S.cell, S.plan, S.planKey, S.keep, S.hintPts, S.head, S.hint = nil, nil, nil, nil, nil, nil, nil
+	S.last = {}
+	for _, f in pairs(S.visited) do f:Destroy() end
+	for _, m in pairs(S.marks) do m.frame:Destroy(); m.part:Destroy() end
+	S.visited, S.marks = {}, {}
+	pathFolder:ClearAllChildren()
+	clearLayer(layerPath)
+	clearChasePath()
+	clearBeacons()
+	clearWalls()
+end
+
+-- paket yang sama bisa datang lewat hook dan remote; menerapkannya dua kali tidak mengubah apa pun
+local function applyPacket(msg)
+	local fine = true
+	for i, cell in ipairs(msg.cells) do
+		if not Brain.learnCell(S.map, cell, msg.sides[i]) then fine = false end
+	end
+	for _, t in ipairs(msg.things) do Brain.addThing(S.map, t.kind, t.cell) end
+	S.packets += 1
+	return fine
+end
+local function checkRound()
+	local r = nowRound()
+	if r ~= S.round then
+		S.round = r
+		resetKnowledge()
+		for _, msg in ipairs(S.early) do
+			if msg.tag == r % 256 then applyPacket(msg) end
+		end
+		S.early = {}
+	end
+end
+local function onBuffer(buf)
+	if typeof(buf) ~= "buffer" then return false end
+	checkRound()
+	local msg = Brain.readPacket(buf, S.round)
+	if not msg then
+		-- server bisa mengirim ronde berikutnya sebelum jam shift: simpan dulu
+		local early = Brain.readPacket(buf, S.round + 1)
+		if early and #S.early < 64 then S.early[#S.early + 1] = early end
+		return early ~= nil
+	end
+	if not applyPacket(msg) then
+		resetKnowledge()
+		applyPacket(msg)
+	end
+	return true
+end
+
+-- jalur resmi dari server (trail/guide): sel berurutan = bukaan pasti
+local function onServerPath(round, cells)
+	checkRound()
+	if round ~= S.round or type(cells) ~= "table" then return end
+	for k = 2, #cells do
+		local a, b = cells[k - 1], cells[k]
+		if type(a) == "number" and type(b) == "number" then
+			local ax, ay = Brain.xy(a)
+			local bx, by = Brain.xy(b)
+			if math.abs(ax - bx) + math.abs(ay - by) == 1 then Brain.setEdge(S.map, a, b, true, true) end
+		end
+	end
+	-- ujung jalur server = arah EXIT; dipakai sebagai tujuan selama bola belum terlihat
+	local last = cells[#cells]
+	if type(last) == "number" and last >= 1 and last <= SIZE * SIZE and last % 1 == 0 then
+		S.hint = last
+		S.map.version += 1
+	end
+end
+
+local hooked, service = {}, nil
+local function hookService()
+	local m = ReplicatedStorage:FindFirstChild("MazeServiceClient", true)
+	if not (m and m:IsA("ModuleScript")) then return end
+	local ok, svc = pcall(require, m)
+	if not ok or type(svc) ~= "table" then return end
+	service = svc
+	local function wrap(name, observe)
+		local orig = rawget(svc, name)
+		if type(orig) ~= "function" then return end
+		local mine = function(self, ...)
+			if S.alive then
+				S.hookCalls += 1
+				safe("hook " .. name, observe, ...)
+			end
+			return orig(self, ...)
+		end
+		svc[name] = mine
+		hooked[#hooked + 1] = { name = name, orig = orig, mine = mine }
+	end
+	wrap("seen", onBuffer)
+	wrap("trail", function(round, first, rest)
+		if type(rest) ~= "table" then return end
+		local cells = table.clone(rest)
+		table.insert(cells, 1, first)
+		onServerPath(round, cells)
+	end)
+	wrap("guide", function(on, round, cells)
+		if on == true then onServerPath(round, cells) end
+	end)
+end
+
+local listened = {}
+local function listenRemote(r)
+	if listened[r] or not (r:IsA("RemoteEvent") or r.ClassName == "UnreliableRemoteEvent") then return end
+	listened[r] = true
+	connect(r.OnClientEvent, function(...)
+		for i = 1, select("#", ...) do
+			local a = select(i, ...)
+			local found = false
+			if typeof(a) == "buffer" then
+				found = onBuffer(a)
+			elseif type(a) == "table" then
+				for _, v in pairs(a) do
+					if typeof(v) == "buffer" and onBuffer(v) then found = true end
+				end
+			end
+			if found then S.remoteName = r.Name end
+		end
+	end)
+end
+
+-- cadangan utama bila script dijalankan di tengah permainan: ambil tabel peta yang sudah dipegang game
+local function findContainer()
+	if not getgc then return end
+	S.scans += 1
+	local ok, all = pcall(getgc, true)
+	if not ok or type(all) ~= "table" then return end
+	for _, t in ipairs(all) do
+		if type(t) == "table" then
+			local good, is = pcall(Brain.isContainer, t)
+			if good and is then
+				S.container = t
+				return
+			end
+		end
+	end
+end
+
+local function readContainer()
+	if not S.container then
+		if os.clock() - S.lastScan >= OPT.ScanSecs then
+			S.lastScan = os.clock()
+			findContainer()
+		end
+		if not S.container then return end
+	end
+	local record = Brain.pickRecord(S.container, S.round)
+	if record and not Brain.learnView(S.map, record.view, record.things) then
+		resetKnowledge()
+		Brain.learnView(S.map, record.view, record.things)
+	end
+end
+
+-- jejak: pindah ke sel tetangga = tidak ada dinding di antaranya
+local function sampleWalker(p, pos)
+	local cx, cy = Rules.cellAt(pos)
+	local height = pos.Y - O.Y
+	if not cx or height < 0 or height > 8 then
+		S.last[p] = nil
+		return
+	end
+	local i, now = Brain.idx(cx, cy), os.clock()
+	local prev = S.last[p]
+	if prev and prev.i ~= i and now - prev.t < 0.4 then
+		local px, py = Brain.xy(prev.i)
+		if math.abs(px - cx) + math.abs(py - cy) == 1 then Brain.setEdge(S.map, prev.i, i, true, false) end
+	end
+	S.last[p] = { i = i, t = now }
+end
+local function sampleTrails()
+	local root = getRoot()
+	if root then sampleWalker(lp, root.Position) end
+	if not opt.learnOthers then return end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp then
+			local ch = p.Character
+			local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+			if hrp then sampleWalker(p, hrp.Position) end
+		end
+	end
+end
+
+-- ===== kamera dan cahaya =====
+local thirdSaved
+local function applyThird(on)
+	if on then
+		thirdSaved = thirdSaved or { mode = lp.CameraMode, min = lp.CameraMinZoomDistance, max = lp.CameraMaxZoomDistance }
+		lp.CameraMode = Enum.CameraMode.Classic
+		lp.CameraMaxZoomDistance = 40
+		lp.CameraMinZoomDistance = OPT.ThirdZoom
+	elseif thirdSaved then
+		lp.CameraMinZoomDistance = thirdSaved.min
+		lp.CameraMaxZoomDistance = thirdSaved.max
+		-- jangan kembalikan ke LockFirstPerson yang disimpan saat di dalam labirin
+		lp.CameraMode = (thirdSaved.mode == Enum.CameraMode.LockFirstPerson) and Enum.CameraMode.Classic or thirdSaved.mode
+		thirdSaved = nil
+	end
+end
+
+local lightSaved
+local function applyBright(on)
+	local atm = Lighting:FindFirstChildOfClass("Atmosphere")
+	if on then
+		if not lightSaved then
+			lightSaved = {
+				Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient, Brightness = Lighting.Brightness,
+				FogStart = Lighting.FogStart, FogEnd = Lighting.FogEnd,
+				atm = atm, density = atm and atm.Density,
+			}
+		end
+		Lighting.Ambient = OPT.BrightAmbient
+		Lighting.OutdoorAmbient = OPT.BrightAmbient
+		Lighting.Brightness = 2
+		Lighting.FogStart = 1e5
+		Lighting.FogEnd = 1e6
+		if atm then atm.Density = 0 end
+	elseif lightSaved then
+		Lighting.Ambient = lightSaved.Ambient
+		Lighting.OutdoorAmbient = lightSaved.OutdoorAmbient
+		Lighting.Brightness = lightSaved.Brightness
+		Lighting.FogStart = lightSaved.FogStart
+		Lighting.FogEnd = lightSaved.FogEnd
+		if lightSaved.atm and lightSaved.atm.Parent and lightSaved.density then
+			lightSaved.atm.Density = lightSaved.density
+		end
+		lightSaved = nil
+	end
+end
+
+-- ===== panel kontrol (tab Labirin) =====
+local function addButton(card, text, kind, fn)
+	return UI.button(card, text, kind, function() safe(text, fn) end)
+end
+local function addToggle(card, text, key, onChange)
+	UI.toggle(card, text, function() return opt[key] end, function()
+		opt[key] = not opt[key]
+		if onChange then task.spawn(safe, text, onChange, opt[key]) end
+	end)
+end
+
+local targetButton, targetDot
+local function refreshTargetButton()
+	local t = TARGETS[S.targetIdx]
+	targetButton.Text = "Target: " .. t.name .. "  (ketuk ganti)"
+	targetDot.BackgroundColor3 = t.color
+end
+local function setMapSize()
+	mapPx = opt.big and OPT.MapLarge or OPT.MapSmall
+	mapBox.Size = UDim2.fromOffset(mapPx + MAP_PAD * 2, MAP_HEAD + mapPx + STATUS_H + MAP_PAD + S.statusExtra)
+	holder.Size = UDim2.fromOffset(mapPx, mapPx)
+	statusBar.Position = UDim2.fromOffset(MAP_PAD, MAP_HEAD + mapPx + 4)
+	statusBar.Size = UDim2.fromOffset(mapPx, STATUS_H - 2 + S.statusExtra)
+	S.lastU, S.lastZoom = nil, nil
+end
+local function forceRoute()
+	S.planKey, S.keep = nil, nil
+end
+-- sakelar utama: mati = tidak ada minimap, jalur, maupun penanda. Peta yang sudah dipelajari tetap disimpan.
+local function setNav(on)
+	if on then
+		forceRoute()
+		S.lastScan, S.lastU = -1e9, nil
+	else
+		drawPath(nil)
+		clearChasePath()
+		clearBeacons()
+		for p in pairs(playerViews) do dropPlayerView(p) end
+		chaseMark.Visible = false
+	end
+	mapBox.Visible = on and opt.minimap
+end
+mapBox.Visible = false
+
+local navCard = UI.card(page, "NAVIGASI")
+addToggle(navCard, "Navigasi Labirin", "nav", setNav)
+targetButton = addButton(navCard, "Target", "yellow", function()
+	S.targetIdx = S.targetIdx % #TARGETS + 1
+	refreshTargetButton()
+	forceRoute()
+end)
+targetDot = make("Frame", { Position = UDim2.new(0, 10, 0.5, -7), Size = UDim2.fromOffset(14, 14), BorderSizePixel = 0 }, targetButton)
+UI.corner(targetDot, 7)
+UI.stroke(targetDot, Theme.text, 1)
+addToggle(navCard, "Jalur ke target", "path", function() forceRoute() end)
+addToggle(navCard, "Penanda Bola/Pemain", "beacons", function(on)
+	for _, b in pairs(S.beacons) do b.gui.Enabled = on end
+	for _, v in pairs(playerViews) do v.gui.Enabled = on end
+end)
+addToggle(navCard, "Radar Pocong", "pocong", function(on)
+	layerPocong.Visible = on
+end)
+addToggle(navCard, "Pelajari jejak pemain lain", "learnOthers")
+addButton(navCard, "📍 Tandai / hapus buntu di sini", "soft", toggleMark)
+
+local chaseCard = UI.card(page, "SUSUL PEMAIN")
+local chaseButton = addButton(chaseCard, "Susul pemain", "yellow", function() chaseCycle() end)
+local chaseSwatch = make("Frame", {
+	Position = UDim2.new(0, 10, 0.5, -7), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = OPT.ChaseColor, BorderSizePixel = 0,
+}, chaseButton)
+UI.corner(chaseSwatch, 7)
+UI.stroke(chaseSwatch, Theme.text, 1)
+local chaseInfo = UI.status(chaseCard, 74)
+refreshChaseUi = function()
+	local list = S.chaseList or {}
+	local txt
+	if not opt.nav then
+		txt = "Susul pemain (nyalakan Navigasi dulu)"
+	elseif S.chase then
+		txt = "Susul: " .. playerName(S.chase) .. "  (ketuk ganti)"
+	elseif #list == 0 then
+		txt = "Susul pemain (tidak ada pemain lain di labirin)"
+	else
+		txt = ("Susul pemain: MATI  (%d pemain di labirin, ketuk pilih)"):format(#list)
+	end
+	if chaseButton.Text ~= txt then chaseButton.Text = txt end
+	local info
+	if #list == 0 then
+		info = "Pemain di labirin: tidak ada."
+	else
+		local rows = { "Pemain di labirin:" }
+		for i, e in ipairs(list) do
+			if i > 3 then rows[#rows + 1] = ("+%d lainnya"):format(#list - 3) break end
+			local steps = e.steps and (tostring(e.steps) .. " langkah") or "jalur belum lengkap"
+			rows[#rows + 1] = ("%s%s — %s"):format(e.player == S.chase and "🟡 " or "• ", e.name, steps)
+		end
+		info = table.concat(rows, "\n")
+	end
+	if chaseInfo.Text ~= info then chaseInfo.Text = info end
+end
+refreshChaseUi()
+
+local mapCard = UI.card(page, "PETA")
+addToggle(mapCard, "Minimap", "minimap", function(on) mapBox.Visible = on and opt.nav end)
+addToggle(mapCard, "Peta besar", "big", setMapSize)
+addToggle(mapCard, "Ikuti pemain", "follow", function() S.lastU = nil end)
+
+local viewCard = UI.card(page, "PANDANGAN")
+addToggle(viewCard, "Third person", "third", applyThird)
+addToggle(viewCard, "Terang (kurangi gelap/kabut)", "bright", applyBright)
+
+local diagCard = UI.card(page, "DIAGNOSA")
+local diagBox
+addButton(diagCard, "Salin laporan diagnosa", "soft", function()
+	local count = 0
+	for _ in pairs(S.pocongs) do count += 1 end
+	local things = {}
+	for kind, cell in pairs(S.map.things) do
+		local x, y = Brain.xy(cell)
+		things[#things + 1] = ("kind %d @ %d,%d"):format(kind, x, y)
+	end
+	local report = table.concat({
+		("getgc: %s, pindai %d, tabel game %s"):format(getgc and "ada" or "TIDAK ADA", S.scans, S.container and "ketemu" or "belum"),
+		("hook MazeServiceClient: %d fungsi, dipanggil %d"):format(#hooked, S.hookCalls),
+		("paket seen: %d, remote: %s"):format(S.packets, tostring(S.remoteName)),
+		("sel diketahui: %d, pocong: %d"):format(S.map.cells, count),
+		"petunjuk jalur server: " .. (S.hint and "pernah diterima" or "belum"),
+		"bola: " .. (#things > 0 and table.concat(things, "; ") or "belum ada"),
+		"error: " .. tostring(S.lastErr),
+	}, "\n")
+	diagBox.Text = report
+	if setclipboard then pcall(setclipboard, report) end
+end)
+diagBox = UI.status(diagCard, 96)
+diagBox.Text = "Tekan tombol saat di dalam labirin bila ada yang tidak muncul."
+refreshTargetButton()
+
+-- ===== loop: peta (cepat), sel/jalur/status (sedang) =====
+local function hintText(pts, root)
+	if not pts or #pts < 2 then return "" end
+	local a, b = pts[1], pts[2]
+	local dx, dy = b.x - a.x, b.y - a.y
+	local n = math.abs(dx) + math.abs(dy)
+	if n == 0 then return "sudah di target" end
+	local sx = dx > 0 and 1 or (dx < 0 and -1 or 0)
+	local sy = dy > 0 and 1 or (dy < 0 and -1 or 0)
+	local look = root.CFrame.LookVector
+	local len = math.sqrt(look.X * look.X + look.Z * look.Z)
+	if len < 1e-3 then return "" end
+	local lx, lz = look.X / len, look.Z / len
+	local ang = math.deg(math.atan2(lx * sy - lz * sx, lx * sx + lz * sy)) -- + = kanan (Z ke selatan)
+	local dir
+	if math.abs(ang) <= 30 then dir = "LURUS"
+	elseif ang > 30 and ang <= 150 then dir = "belok KANAN"
+	elseif ang < -30 and ang >= -150 then dir = "belok KIRI"
+	else dir = "PUTAR BALIK" end
+	return ("%s, %d sel"):format(dir, n)
+end
+
+local function chaseStep(root, myIdx)
+	S.chaseList = playersInMaze()
+	if S.chase and S.chase.Parent == nil then S.chase = nil end -- pemain keluar dari game
+	local lines = {}
+	S.chaseLines = lines
+	local dist = myIdx and Brain.flood(S.map, myIdx)
+	local sel
+	for _, e in ipairs(S.chaseList) do
+		if dist then e.steps = dist[Brain.idx(e.x, e.y)] end
+		if e.player == S.chase then sel = e end
+	end
+	if sel and myIdx then
+		local goal = Brain.idx(sel.x, sel.y)
+		local key = myIdx .. ":" .. goal .. ":" .. S.map.version
+		if S.chaseKey ~= key then
+			local plan = Brain.plan(S.map, myIdx, goal)
+			clearChasePath()
+			S.chaseKey = key
+			S.chasePts = Brain.corners(plan.path)
+			S.chaseComplete = plan.complete
+			S.chaseHead = drawRoute(S.chasePts, layerChase, chaseFolder, OPT.ChaseColor, OPT.ChaseColor, 0.16, CHASE_T)
+			trim(S.chaseHead, root)
+		end
+		chaseMark.Position = UDim2.fromScale((sel.pos.X - O.X) / TOTAL, (sel.pos.Z - O.Z) / TOTAL)
+		chaseMark.Visible = true
+		lines[1] = ("🟡 %s: %s"):format(sel.name, sel.steps and (sel.steps .. " langkah") or "jalur sebagian")
+		lines[2] = hintText(S.chasePts, root)
+	else
+		if S.chasePts or S.chaseKey then clearChasePath() end
+		chaseMark.Visible = false
+		if S.chase then lines[1] = "🟡 " .. playerName(S.chase) .. ": tidak di labirin" end
+	end
+	setStatusExtra(S.chase and CHASE_EXTRA or 0)
+	refreshChaseUi()
+end
+
+local function fast()
+	checkRound()
+	sampleTrails()
+	local root = getRoot()
+	if not root then return end
+	trim(S.head, root)
+	trim(S.chaseHead, root)
+	stepPocongs(root)
+	if not opt.minimap then return end
+	local u, v = (root.Position.X - O.X) / TOTAL, (root.Position.Z - O.Z) / TOTAL
+	local look = root.CFrame.LookVector
+	playerMark.Position = UDim2.fromScale(u, v)
+	playerMark.Rotation = math.deg(math.atan2(look.X, -look.Z))
+	if opt.follow then
+		if S.lastU ~= u or S.lastV ~= v or S.lastZoom ~= zoom or S.lastFollow ~= true then
+			local w = mapPx * zoom
+			if S.lastZoom ~= zoom or S.lastFollow ~= true then world.Size = UDim2.fromOffset(w, w) end
+			world.Position = UDim2.fromOffset(mapPx / 2 - u * w, mapPx / 2 - v * w)
+			S.lastU, S.lastV, S.lastZoom, S.lastFollow = u, v, zoom, true
+		end
+	elseif S.lastFollow ~= false or S.lastU == nil then
+		world.Size = UDim2.fromOffset(mapPx, mapPx)
+		world.Position = UDim2.fromOffset(0, 0)
+		S.lastU, S.lastV, S.lastFollow = 0, 0, false
+	end
+end
+
+local function medium()
+	local root = getRoot()
+	local cx, cy
+	if root then cx, cy = Rules.cellAt(root.Position) end
+	if not cx then
+		S.cell = nil
+		drawPath(nil)
+		S.planKey = nil
+		clearChasePath()
+		chaseMark.Visible = false
+		statusBar.Text = "Di luar labirin" .. (S.lastErr and ("\nERR " .. S.lastErr) or "")
+		return
+	end
+	local myIdx = Brain.idx(cx, cy)
+	S.cell = { x = cx, y = cy }
+	if OPT.ShowFootprints then markVisited(myIdx, cx, cy) end
+	safe("data", readContainer)
+	safe("bola", readOrbs)
+	updateWalls()
+	syncBeacons()
+	local target = TARGETS[S.targetIdx]
+	local goal = S.map.things[target.kind]
+	local viaHint = false
+	if not goal and target.kind == 0 and S.hint and not S.map.cell[S.hint] then
+		goal, viaHint = S.hint, true
+	end
+	local key = myIdx .. ":" .. S.map.version .. ":" .. S.targetIdx
+	if key ~= S.planKey then
+		S.planKey = key
+		local plan = Brain.plan(S.map, myIdx, goal, S.keep)
+		S.plan, S.keep = plan, plan.frontier
+		S.hintPts = Brain.corners(plan.path)
+		drawPath(S.hintPts)
+		trim(S.head, root)
+	end
+	for i, b in pairs(S.beacons) do
+		local d = (root.Position - b.part.Position).Magnitude
+		b.label.Text = ("%s%s\n%d st"):format(i == S.targetIdx and "▶ " or "", TARGETS[i].name, math.floor(d))
+	end
+	chaseStep(root, myIdx)
+	syncPlayers(S.chaseList, root)
+	-- status
+	local lines = {}
+	local plan = S.plan
+	if viaHint and #plan.path > 1 then
+		lines[1] = ("⭐ Petunjuk jalur dari game: %d langkah"):format(#plan.path - 1)
+	elseif S.map.cells == 0 then
+		lines[1] = "⚠ Data peta server belum diterima"
+	elseif plan.mode == "exact" then
+		lines[1] = ("▶ %s: %d langkah"):format(target.name, #plan.path - 1)
+	elseif plan.mode == "toward" then
+		lines[1] = ("▶ %s terlihat, jalur belum lengkap"):format(target.name)
+	elseif plan.mode == "explore" then
+		lines[1] = ("🔎 Mencari %s: jelajah %d langkah"):format(target.name, #plan.path - 1)
+	else
+		lines[1] = ("%s tidak ditemukan di area ini"):format(target.name)
+	end
+	lines[2] = hintText(S.hintPts, root)
+	for _, cl in ipairs(S.chaseLines) do lines[#lines + 1] = cl end
+	local shiftIn = (S.round + 1) * Cfg.ROUND - Workspace:GetServerTimeNow()
+	local l3 = ("Peta %d%% | Shift %s"):format(math.floor(S.map.cells * 100 / (SIZE * SIZE)), Rules.clock(math.max(0, shiftIn)))
+	if S.nearestPocong then
+		l3 = l3 .. ((S.nearestPocong < OPT.PocongWarn) and (" | ⚠ POCONG " .. math.floor(S.nearestPocong) .. " st")
+			or (" | pocong " .. math.floor(S.nearestPocong) .. " st"))
+	end
+	lines[#lines + 1] = l3
+	if S.lastErr then lines[#lines + 1] = "ERR " .. S.lastErr end
+	statusBar.Text = table.concat(lines, "\n")
+end
+
+-- ===== sambungan dipasang sejak awal agar paket tidak terlewat walau navigasi belum dinyalakan =====
+clearWalls()
+S.round = nowRound()
+safe("hook", hookService)
+safe("remote", function()
+	for _, d in ipairs(ReplicatedStorage:GetDescendants()) do listenRemote(d) end
+	connect(ReplicatedStorage.DescendantAdded, function(d) safe("remote", listenRemote, d) end)
+end)
+connect(Players.PlayerRemoving, function(p)
+	S.last[p] = nil
+	dropPlayerView(p)
+end)
+
+task.spawn(function()
+	local lastMed, lastSlow = 0, 0
+	while S.alive do
+		local now = os.clock()
+		if opt.nav then
+			safe("fast", fast)
+			if now - lastMed >= 0.2 then safe("medium", medium); lastMed = now end
+		end
+		if now - lastSlow >= 1 then
+			lastSlow = now
+			if opt.third then safe("third", applyThird, true) end
+		end
+		if opt.bright then safe("bright", applyBright, true) end
+		task.wait(0.1)
+	end
+end)
+
+-- ===== cleanup (satu jalur untuk semua) =====
+cleanup = function()
+	if not S.alive then return end
+	S.alive = false
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	for _, h in ipairs(hooked) do
+		-- kembalikan hanya bila belum ditimpa pihak lain
+		if rawget(service, h.name) == h.mine then service[h.name] = h.orig end
+	end
+	pcall(applyThird, false)
+	pcall(applyBright, false)
+	pcall(function() navFolder:Destroy() end)
+	pcall(function() mapBox:Destroy() end)
+	env.MazeNavCleanup = nil
+end
+env.MazeNavCleanup = cleanup
+return true
+end
+
+-- ===================================================================
+-- FITUR HUNTING (khusus Premium/Owner)
+-- ESP hewan, aim assist kamera dengan prediksi gerak, prioritas bidik
+-- (crosshair / hewan termahal), crosshair, dan hitbox besar bawaan.
+-- ===================================================================
+local function startHunting(UI, page)
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+-- ===== gerbang role: untuk selain Premium/Owner, modul Hunting TIDAK PERNAH dibangun =====
+if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+	local lockCard = UI.card(page, "HUNTING TERKUNCI")
+	UI.place(lockCard, UI.label(nil, {
+		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
+		Text = "Fitur Hunting khusus role Premium/Owner. Role kamu saat ini: " .. tostring(Role.tier) .. ".",
+	}))
+	return true
+end
+
+-- bersihkan instance lama (modul ini dan script Hunting terpisah versi sebelumnya)
+if env.HuntCleanup then pcall(env.HuntCleanup) end
+if env.RitmadaHunt and env.RitmadaHunt.unload then pcall(env.RitmadaHunt.unload) end
+
+local Theme = UI.theme
+local camera = workspace.CurrentCamera
+
+-- ===================== pengaturan tetap =====================
+local HITBOX_SCALE = 8.0 -- selalu aktif; 1.0 = mati. Hanya mengubah ukuran kotak hit di data game sisi klien.
+local AIM_FOV = 60 -- derajat (lebar penuh kerucut bidik); hewan di luar kerucut ini tidak pernah dipilih
+local CFG = {
+	espOn = false, espMaxDist = 600,
+	aimOn = false,
+	priority = "crosshair", -- "crosshair" = terdekat ke crosshair, "price" = hewan termahal di dalam kerucut bidik
+	onlyWhileAiming = true,
+	aimPower = 1.0, -- hanya dipakai bila garis busur game tidak terbaca (asumsi lemparan penuh)
+	aimAlpha = 1.0, -- 1 = langsung pasang (tidak mewarisi goyangan kamera game)
+	stabilize = true, -- titik awal lemparan diperkirakan dari badan karakter, lalu dihaluskan
+	useBias = true, -- pakai selisih titik awal yang diukur dari lemparan asli Anda
+	lead = 0.0,
+}
+
+-- ===================== data game =====================
+-- Salinan nilai dari Hunting.luau; hanya dipakai bila require() gagal.
+local FALLBACK = {
+	SPECIES = {
+		{ id = "Quail", name = "Quail", hp = 1, loot = "QuailFeather", walk = 3, run = 20, color = Color3.fromRGB(176, 140, 96) },
+		{ id = "Junglefowl", name = "Junglefowl", hp = 1, loot = "JunglefowlFeather", walk = 3, run = 18, color = Color3.fromRGB(196, 72, 40) },
+		{ id = "Civet", name = "Civet", hp = 1, loot = "LuwakBeans", walk = 4, run = 18, color = Color3.fromRGB(110, 98, 86) },
+		{ id = "Monitor", name = "Monitor Lizard", hp = 2, loot = "MonitorScale", walk = 3, run = 12, color = Color3.fromRGB(78, 92, 60) },
+		{ id = "Boar", name = "Wild Boar", hp = 2, loot = "BoarTusk", walk = 4, run = 22, color = Color3.fromRGB(84, 64, 52) },
+		{ id = "Cemani", name = "Ayam Cemani", hp = 2, loot = "BlackFeather", walk = 3, run = 20, color = Color3.fromRGB(24, 24, 28) },
+		{ id = "BigTusk", name = "Big Tusk Boar", hp = 4, loot = "GiantTusk", walk = 4, run = 22, color = Color3.fromRGB(60, 44, 36) },
+		{ id = "KijangKencana", name = "Kijang Kencana", hp = 6, loot = "GoldenAntler", walk = 5, run = 30, legend = true, color = Color3.fromRGB(232, 182, 64) },
+	},
+	LOOT = { { id = "QuailFeather", price = 100 }, { id = "JunglefowlFeather", price = 200 }, { id = "LuwakBeans", price = 450 },
+		{ id = "MonitorScale", price = 550 }, { id = "BoarTusk", price = 900 }, { id = "BlackFeather", price = 3000 },
+		{ id = "GiantTusk", price = 6000 }, { id = "GoldenAntler", price = 250000 } },
+	WEAPONS = {
+		HuntingSpear = { damage = 1, charge = 0.7, gravity = 45, lift = 4, life = 1.6, speed = { 40, 85 } },
+		Slingshot = { damage = 1, charge = 0.6, gravity = 35, lift = 2, life = 1, speed = { 55, 115 } },
+	},
+	RIFLE = { damage = 3, range = 250 },
+	AIM = { crossThird = 0.4, crossFirst = 0.5 },
+}
+
+local function findPath(root, path)
+	local inst = root
+	for _, n in ipairs(path) do
+		inst = inst and inst:WaitForChild(n, 2)
+	end
+	return inst
+end
+local function tryRequire(path)
+	local ok, res = pcall(function()
+		local m = findPath(RS, path)
+		return m and require(m)
+	end)
+	return ok and res or nil
+end
+
+local Hunting = tryRequire({ "Shared", "Data", "Hunting" })
+local HuntStore = tryRequire({ "Game", "Stores", "HuntStore" })
+local ShotRules = tryRequire({ "Shared", "Modules", "ShotRules" })
+local Service = tryRequire({ "Game", "Features", "Services", "Hunting", "HuntingServiceClient" })
+
+local liveData = type(Hunting) == "table" and type(Hunting.SPECIES) == "table" and type(Hunting.WEAPONS) == "table"
+	and type(Hunting.RIFLE) == "table" and type(Hunting.LOOT) == "table"
+local D = liveData and Hunting or FALLBACK
+local AIMDATA = (liveData and type(Hunting.AIM) == "table") and Hunting.AIM or FALLBACK.AIM
+
+local speciesById, lootPrice = {}, {}
+for _, s in ipairs(D.SPECIES) do speciesById[s.id] = s end
+for _, l in ipairs(D.LOOT) do lootPrice[l.id] = l.price end
+
+-- ===================== status (satu baris di kartu) =====================
+local statusBox
+local statusAt, statusText = 0, ""
+local function setStatus(text, force)
+	if not statusBox or text == statusText then return end
+	local now = os.clock()
+	if not force and now - statusAt < 0.25 then return end
+	statusAt, statusText = now, text
+	statusBox.Text = text
+end
+
+-- ===================== matematika murni =====================
+local function lerp(a, b, t) return a + (b - a) * math.clamp(t, 0, 1) end
+
+-- Solusi balistik busur rendah. Posisi proyektil = o + dir*speed*t - (0, g*t^2/2, 0) (bentuk sama dengan ShotRules.arc).
+-- Hewan dianggap bergerak lurus: target + vel*(t + lead). Mengembalikan arahLuncur, waktuTerbang, titikCegat atau nil.
+local function solveArc(o, target, vel, speed, g, lead)
+	lead = lead or 0
+	local t = (target - o).Magnitude / speed
+	local p, theta, hx, hz
+	for _ = 1, 8 do
+		p = target + vel * (t + lead)
+		local d = p - o
+		hx, hz = d.X, d.Z
+		local dist = math.sqrt(hx * hx + hz * hz)
+		if dist < 1e-4 then return nil end
+		if g <= 0 then
+			t = d.Magnitude / speed
+			theta = math.atan2(d.Y, dist)
+		else
+			local s2 = speed * speed
+			local disc = s2 * s2 - g * (g * dist * dist + 2 * d.Y * s2)
+			if disc < 0 then return nil end
+			theta = math.atan((s2 - math.sqrt(disc)) / (g * dist))
+			t = dist / (speed * math.cos(theta))
+		end
+	end
+	local hm = math.sqrt(hx * hx + hz * hz)
+	return Vector3.new(hx / hm * math.cos(theta), math.sin(theta), hz / hm * math.cos(theta)), t, p
+end
+
+-- arah bidik (yang harus diikuti sinar crosshair) <-> arah luncur (ShotRules.launch menambah derajat lift)
+local function withLift(aim, liftDeg)
+	local hm = math.sqrt(aim.X * aim.X + aim.Z * aim.Z)
+	if hm < 1e-6 then return aim end
+	local e = math.clamp(math.atan2(aim.Y, hm) + math.rad(liftDeg), -1.5707, 1.5707)
+	return Vector3.new(aim.X / hm * math.cos(e), math.sin(e), aim.Z / hm * math.cos(e))
+end
+local function withoutLift(launch, liftDeg)
+	return withLift(launch, -liftDeg)
+end
+
+-- ===================== senjata (otomatis dari tool yang dipegang) =====================
+local function currentWeaponName()
+	local ch = lp.Character
+	local tool = ch and ch:FindFirstChildOfClass("Tool")
+	if tool and (tool.Name == "HuntingSpear" or tool.Name == "Slingshot" or tool.Name == "ScopeRifle") then
+		return tool.Name
+	end
+	return nil
+end
+
+local function weaponInfo(name)
+	if name == "HuntingSpear" or name == "Slingshot" then
+		local w = D.WEAPONS[name]
+		return { kind = "arc", gravity = w.gravity, lift = w.lift, life = w.life, speed = w.speed, damage = w.damage, charge = w.charge or 0.7 }
+	elseif name == "ScopeRifle" then
+		return { kind = "ray", range = D.RIFLE.range, damage = D.RIFLE.damage }
+	end
+end
+
+-- ===================== pelacakan hewan =====================
+local tracks = {}
+local conns = {}
+local espFolder = Instance.new("Folder")
+espFolder.Name = "HuntEsp"
+espFolder.Parent = UI.gui
+
+local function isTemplate(inst)
+	local a = inst.Parent
+	while a do
+		if a.Name == "Animals" and a.Parent and a.Parent.Name == "Hunting" then return true end
+		a = a.Parent
+	end
+	return false
+end
+
+local function speciesOf(inst)
+	if speciesById[inst.Name] then return speciesById[inst.Name] end
+	for _, k in ipairs({ "Species", "species", "Kind", "Id", "id" }) do
+		local v = inst:GetAttribute(k)
+		if type(v) == "string" and speciesById[v] then return speciesById[v] end
+	end
+end
+
+local function fmtMoney(n)
+	local s = tostring(math.floor(n))
+	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return "Rp " .. (out:gsub("^,", ""))
+end
+local function priceOf(tr) return lootPrice[tr.spec.loot] or 0 end
+
+local function makeEsp(tr)
+	local hl = Instance.new("Highlight")
+	hl.Adornee = tr.model
+	hl.FillColor = tr.spec.color or Color3.new(1, 1, 1)
+	hl.FillTransparency = 0.6
+	hl.OutlineColor = tr.spec.legend and Color3.fromRGB(255, 215, 0) or Color3.new(1, 1, 1)
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Enabled = false
+	hl.Parent = espFolder
+	tr.hl = hl
+
+	local part = tr.model.PrimaryPart or tr.model:FindFirstChildWhichIsA("BasePart", true)
+	local bb = Instance.new("BillboardGui")
+	bb.Adornee = part
+	bb.AlwaysOnTop = true
+	bb.Size = UDim2.fromOffset(190, 34)
+	bb.StudsOffsetWorldSpace = Vector3.new(0, 3, 0)
+	bb.Enabled = false
+	bb.Parent = espFolder
+	local lbl = Instance.new("TextLabel")
+	lbl.BackgroundTransparency = 1
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 13
+	lbl.TextColor3 = tr.spec.legend and Color3.fromRGB(255, 215, 0) or Color3.new(1, 1, 1)
+	lbl.TextStrokeTransparency = 0.3
+	lbl.Parent = bb
+	tr.bb, tr.lbl = bb, lbl
+end
+
+local function removeTrack(model)
+	local tr = tracks[model]
+	if not tr then return end
+	tracks[model] = nil
+	if tr.hl then tr.hl:Destroy() end
+	if tr.bb then tr.bb:Destroy() end
+end
+
+local function addCandidate(inst)
+	if tracks[inst] or not inst:IsA("Model") then return end
+	local spec = speciesOf(inst)
+	if not spec or isTemplate(inst) then return end
+	if lp.Character and inst:IsDescendantOf(lp.Character) then return end
+	if not inst:FindFirstChildWhichIsA("BasePart", true) then return end
+	local tr = { model = inst, spec = spec, s = {}, vel = Vector3.zero, pos = inst:GetBoundingBox().Position }
+	tracks[inst] = tr
+	makeEsp(tr)
+end
+
+-- kecepatan dari sampel posisi selama `win` detik terakhir
+local function velOver(s, now, win)
+	local a = s[1]
+	for i = 1, #s do
+		if now - s[i][1] <= win then a = s[i] break end
+	end
+	local b = s[#s]
+	local dt = b[1] - a[1]
+	if dt < 0.04 then return nil end
+	return (b[2] - a[2]) / dt
+end
+
+local function updateTrack(tr, now)
+	local pos = tr.model:GetBoundingBox().Position
+	tr.pos = pos
+	table.insert(tr.s, { now, pos })
+	while #tr.s > 2 and now - tr.s[1][1] > 0.5 do table.remove(tr.s, 1) end
+	local vL = velOver(tr.s, now, 0.4)
+	local vS = velOver(tr.s, now, 0.12)
+	local v = vL or Vector3.zero
+	if vL and vS then
+		local ml, ms = vL.Magnitude, vS.Magnitude
+		if ml > 0.5 and ms > 0.5 then
+			-- arah baru saja berubah (> ~20 derajat): pakai jendela pendek agar lead ikut berbelok
+			if vL:Dot(vS) / (ml * ms) < 0.94 then v = vS end
+		elseif ms < 0.5 and ml > 0.5 then
+			v = Vector3.zero -- baru berhenti
+		end
+	end
+	v = Vector3.new(v.X, 0, v.Z) -- hewan mengikuti tanah; kecepatan vertikal tidak diekstrapolasi
+	local sp = v.Magnitude
+	if sp < 0.6 then
+		v = Vector3.zero
+	else
+		local run = tr.spec.run or 20
+		if sp > run * 1.6 + 3 then
+			v = Vector3.zero -- sampel teleport / respawn
+		else
+			for _, c in ipairs({ tr.spec.walk, tr.spec.run }) do
+				if c and math.abs(sp - c) < 0.2 * c then v = v.Unit * c break end
+			end
+		end
+	end
+	tr.vel = v
+end
+
+-- ===================== perkiraan titik awal lemparan =====================
+local yawCF, smoothRel = CFrame.new(), nil
+local originBias = nil -- selisih (ruang-kamera) yang diukur dari lemparan asli
+local lastOrigin = nil
+
+local function estimateOrigin(cf)
+	local ch = lp.Character
+	local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+	local o = cf.Position
+	if CFG.stabilize and hrp then
+		local look = cf.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude > 1e-3 then yawCF = CFrame.lookAt(Vector3.zero, flat) end
+		local rel = yawCF:PointToObjectSpace(cf.Position - hrp.Position)
+		smoothRel = smoothRel and smoothRel:Lerp(rel, 0.08) or rel
+		o = hrp.Position + yawCF:VectorToWorldSpace(smoothRel)
+	end
+	lastOrigin = o
+	if CFG.useBias and originBias then
+		o = o + cf:VectorToWorldSpace(originBias)
+	end
+	return o
+end
+
+local function handleOrigin()
+	local ch = lp.Character
+	local tool = ch and ch:FindFirstChildOfClass("Tool")
+	local handle = tool and tool:FindFirstChild("Handle")
+	if handle and handle:IsA("BasePart") then return handle.Position end
+	if ch then return ch:GetPivot().Position + Vector3.new(0, 1.5, 0) end
+end
+
+-- ===================== crosshair =====================
+-- Titik layar tempat game menembakkan sinar bidik (Throw.luau: ViewportPointToRay(X/2, Y*cross)); cross = crossFirst
+-- di first person, crossThird selain itu. Mode first person dinilai dari JARAK ZOOM kamera ke fokusnya (bukan jarak
+-- ke kepala yang ikut naik-turun saat melompat) dengan histeresis, supaya crosshair tidak bergeser saat karakter lompat.
+local firstPerson = false
+local function crosshairY()
+	local cam = workspace.CurrentCamera
+	if cam then
+		if lp.CameraMode == Enum.CameraMode.LockFirstPerson then
+			firstPerson = true
+		else
+			local zoom = (cam.CFrame.Position - cam.Focus.Position).Magnitude
+			if firstPerson then
+				if zoom > 1.6 then firstPerson = false end
+			elseif zoom < 0.8 then
+				firstPerson = true
+			end
+		end
+	end
+	return firstPerson and (AIMDATA.crossFirst or 0.5) or (AIMDATA.crossThird or 0.5)
+end
+
+local crossGui, cross, crossParts = nil, nil, {}
+do
+	local okC = pcall(function()
+		crossGui = Instance.new("ScreenGui")
+		crossGui.Name = "JestHuntCross"
+		crossGui.ResetOnSpawn = false
+		crossGui.IgnoreGuiInset = true
+		crossGui.DisplayOrder = 998
+		crossGui.Parent = UI.gui.Parent
+		cross = UI.make("Frame", { Name = "Cross", Size = UDim2.fromOffset(30, 30), AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.4), BackgroundTransparency = 1, Visible = false }, crossGui)
+		local function piece(size, pos)
+			local f = UI.make("Frame", { Size = size, Position = pos, BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, cross)
+			UI.make("UIStroke", { Thickness = 1, Color = Color3.new(0, 0, 0) }, f)
+			table.insert(crossParts, f)
+		end
+		piece(UDim2.fromOffset(3, 3), UDim2.fromOffset(13, 13))
+		piece(UDim2.fromOffset(2, 7), UDim2.fromOffset(14, 2))
+		piece(UDim2.fromOffset(2, 7), UDim2.fromOffset(14, 21))
+		piece(UDim2.fromOffset(7, 2), UDim2.fromOffset(2, 14))
+		piece(UDim2.fromOffset(7, 2), UDim2.fromOffset(21, 14))
+	end)
+	if not okC then
+		cross = nil
+		if crossGui then pcall(function() crossGui:Destroy() end) crossGui = nil end
+	end
+end
+
+-- ===================== penanda hewan terkunci =====================
+local lockedModel, lockSince, lockSeen = nil, 0, 0
+local lockHl
+local function showLock(model)
+	if not lockHl or not lockHl.Parent then
+		lockHl = Instance.new("Highlight")
+		lockHl.FillColor = Color3.fromRGB(255, 50, 50)
+		lockHl.OutlineColor = Color3.new(1, 1, 1)
+		lockHl.FillTransparency = 0.35
+		lockHl.OutlineTransparency = 0
+		lockHl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		lockHl.Parent = espFolder
+	end
+	lockHl.Adornee = model
+	lockHl.Enabled = true
+	lockSeen = os.clock()
+end
+local function hideLock()
+	if lockHl then lockHl.Enabled = false end
+end
+
+-- ===================== pemilihan target =====================
+-- cands: { tr, ang, price, aim, info } -- sudah di dalam kerucut dan terjangkau.
+-- crosshair: terdekat ke crosshair; berpindah hanya bila hewan lain jelas lebih dekat.
+-- price: hewan termahal di dalam kerucut (seri -> terdekat); berpindah hanya ke hewan yang LEBIH mahal.
+-- Di kedua mode, target yang sedang terkunci dipertahankan minimal 0,35 detik.
+local function choose(cands, now)
+	local lockedC
+	for _, c in ipairs(cands) do
+		if c.tr.model == lockedModel then lockedC = c break end
+	end
+	local best
+	if CFG.priority == "price" then
+		for _, c in ipairs(cands) do
+			if not best or c.price > best.price or (c.price == best.price and c.ang < best.ang) then best = c end
+		end
+		if lockedC and best and best.tr.model ~= lockedModel then
+			if best.price <= lockedC.price or now - lockSince <= 0.35 then best = lockedC end
+		end
+	else
+		for _, c in ipairs(cands) do
+			if not best or c.ang < best.ang then best = c end
+		end
+		if lockedC and best and best.tr.model ~= lockedModel then
+			if not (best.ang < lockedC.ang * 0.6 and now - lockSince > 0.35) then best = lockedC end
+		end
+	end
+	return best
+end
+
+-- ===================== bidik =====================
+-- Metode utama: baca garis busur bawaan game dengan membungkus ShotRules.arc (titik awal, kecepatan, gravitasi),
+-- pelajari hubungan arah kamera -> arah luncur game, lalu putar kamera agar garis game itu melewati posisi hewan.
+-- Cadangan (garis tidak terbaca): hitung lemparan dari data senjata dan bidik kamera langsung.
+local captured = nil -- busur preview terakhir dari game: { o, v, g, t }
+local capCtx = nil -- konteks filter, hanya terisi saat senjata busur sedang dibidik
+
+local function computeAim(origin, tr, w, speed, g)
+	if w.kind == "ray" then
+		if (tr.pos - origin).Magnitude > w.range then return nil end
+		local p = tr.pos + tr.vel * math.max(CFG.lead, 0)
+		return (p - origin).Unit, p, nil
+	end
+	local launch, t, p = solveArc(origin, tr.pos, tr.vel, speed, g, CFG.lead)
+	if not launch or t > w.life then return nil end
+	return withoutLift(launch, w.lift), p, { launch = launch, T = t }
+end
+
+-- cadangan: kamera yang sinar crosshair-nya mengikuti arah d
+local function cameraForAim(camPos, d)
+	return CFrame.new(camPos) * CFrame.lookAt(Vector3.zero, d).Rotation
+end
+
+-- Kamera yang membuat arah luncur game sama dengan `launch`, diberi arah luncur game dalam ruang-kamera `lloc`
+-- (bebas roll: pengurangan yaw/pitch, tepat bila lloc tidak punya komponen menyamping).
+local function cameraForLaunch(camPos, launch, lloc)
+	local pT = math.asin(math.clamp(launch.Y, -1, 1))
+	local yT = math.atan2(-launch.X, -launch.Z)
+	local pL = math.asin(math.clamp(lloc.Y, -1, 1))
+	local yL = math.atan2(-lloc.X, -lloc.Z)
+	local pitch = math.clamp(pT - pL, -1.45, 1.45)
+	return CFrame.new(camPos) * CFrame.Angles(0, yT - yL, 0) * CFrame.Angles(pitch, 0, 0)
+end
+
+local wasOpen, sessionStart, sessionNoted = false, 0, false
+local calib = { vec = nil, n = 0, stable = 0, lastT = 0 }
+local overrodeAt = 0
+local lastLock
+local function resetCalib() calib.vec, calib.n, calib.stable, calib.lastT = nil, 0, 0, 0 end
+
+local function aimGateOpen()
+	if not CFG.onlyWhileAiming then return true end
+	if HuntStore then
+		local ok1, aiming = pcall(function() return HuntStore.aiming() end)
+		local ok2, scope = pcall(function() return HuntStore.scope() end)
+		if ok1 or ok2 then return (ok1 and aiming == true) or (ok2 and scope ~= nil) end
+	end
+	return #UIS:GetMouseButtonsPressed() > 0
+end
+
+-- pilih target SEBELUM membidik: hewan terpilih diberi garis merah, dan tetap jadi kunci saat mulai membidik
+local function preselect(nm)
+	local w = D.WEAPONS[nm]
+	if type(w) ~= "table" or type(w.speed) ~= "table" or type(w.gravity) ~= "number" then return end
+	local origin = handleOrigin()
+	if not origin then return end
+	local vp = camera.ViewportSize
+	local ray = camera:ViewportPointToRay(vp.X / 2, vp.Y * crosshairY())
+	local look = ray.Direction.Unit
+	local camPos = camera.CFrame.Position
+	local now = os.clock()
+	local half = math.rad(AIM_FOV / 2)
+	local speed = w.speed[2]
+	local cands = {}
+	for model, tr in pairs(tracks) do
+		local to = tr.pos - camPos
+		if to.Magnitude > 1 then
+			local ang = math.acos(math.clamp(look:Dot(to.Unit), -1, 1))
+			local limit = (model == lockedModel) and half * 1.5 or half
+			if ang <= limit then
+				local launch, t = solveArc(origin, tr.pos, tr.vel, speed, w.gravity, CFG.lead)
+				if launch and t <= (w.life or 2) then
+					cands[#cands + 1] = { tr = tr, ang = ang, price = priceOf(tr) }
+				end
+			end
+		end
+	end
+	local pick = choose(cands, now)
+	if pick then
+		if pick.tr.model ~= lockedModel then lockedModel, lockSince = pick.tr.model, now end
+		showLock(pick.tr.model)
+		setStatus(("Target: %s (%s) | %dm"):format(pick.tr.spec.name, fmtMoney(pick.price), (pick.tr.pos - origin).Magnitude))
+	else
+		lockedModel = nil
+		setStatus("Tidak ada hewan di dalam kerucut bidik")
+	end
+end
+
+local previewErr = false
+local function aimStep()
+	local now = os.clock()
+	camera = workspace.CurrentCamera or camera
+	local cf = camera.CFrame
+	local nm = currentWeaponName()
+	local arcWeapon = nm == "HuntingSpear" or nm == "Slingshot"
+	local open = CFG.aimOn and aimGateOpen()
+	local w = (open and nm) and weaponInfo(nm) or nil
+	if not (open and w) then
+		wasOpen = false
+		capCtx, captured, lastLock = nil, nil, nil
+		resetCalib()
+		estimateOrigin(cf) -- menjaga filter titik awal tetap hangat
+		if CFG.aimOn and arcWeapon and not open then
+			local okP = pcall(preselect, nm)
+			if not okP and not previewErr then
+				previewErr = true
+				setStatus("Pratinjau target gagal", true)
+			end
+		else
+			lockedModel = nil
+		end
+		if os.clock() - lockSeen > 0.25 then hideLock() end
+		return
+	end
+	if not wasOpen then
+		sessionStart, sessionNoted, overrodeAt = now, false, 0
+		resetCalib()
+	end
+	wasOpen = true
+
+	if w.kind == "arc" then
+		capCtx = { s1 = w.speed[1], s2 = w.speed[2], g = w.gravity, cam = cf.Position }
+	else
+		capCtx = nil
+	end
+	local capAge = (captured and w.kind == "arc") and (now - captured.t) or math.huge
+	local cap = capAge < 0.6 and captured or nil
+	if w.kind == "arc" and not sessionNoted and now - sessionStart > 0.6 then
+		sessionNoted = true
+		if not cap then setStatus("Garis busur game tidak terbaca: bidik memakai data senjata", true) end
+	end
+
+	-- pelajari hubungan arah luncur game dengan kamera, hanya dari frame yang tidak kita ubah
+	if cap and capAge < 0.15 and cap.t ~= calib.lastT and now - overrodeAt > 0.05 then
+		calib.lastT = cap.t
+		local v = cf:VectorToObjectSpace(cap.v.Unit)
+		if calib.vec then
+			local ang = math.deg(math.acos(math.clamp(calib.vec:Dot(v), -1, 1)))
+			calib.stable = ang < 0.5 and calib.stable + 1 or 0
+			calib.vec = calib.vec:Lerp(v, 0.4).Unit
+		else
+			calib.vec = v
+		end
+		calib.n += 1
+	end
+	local calibReady = calib.vec ~= nil and (calib.stable >= 3 or (calib.n >= 2 and now - sessionStart > 1.2))
+
+	local modelOrigin = estimateOrigin(cf)
+	local origin = cap and cap.o or modelOrigin
+	local speed, g
+	if w.kind == "arc" then
+		if cap then
+			speed, g = cap.v.Magnitude, cap.g
+		else
+			speed, g = lerp(w.speed[1], w.speed[2], CFG.aimPower), w.gravity
+		end
+	end
+
+	-- kandidat di dalam kerucut bidik (hewan yang sedang terkunci boleh sedikit lebih lebar)
+	local half = math.rad(AIM_FOV / 2)
+	local cands = {}
+	for model, tr in pairs(tracks) do
+		local to = tr.pos - origin
+		if to.Magnitude > 1 then
+			local ang = math.acos(math.clamp(cf.LookVector:Dot(to.Unit), -1, 1))
+			local limit = (model == lockedModel) and half * 1.5 or half
+			if ang <= limit then
+				local aim, _, info = computeAim(origin, tr, w, speed, g)
+				if aim then
+					cands[#cands + 1] = { tr = tr, ang = ang, price = priceOf(tr), aim = aim, info = info }
+				end
+			end
+		end
+	end
+	local pick = choose(cands, now)
+	if not pick then
+		lockedModel, lastLock = nil, nil
+		setStatus("Tidak ada hewan di dalam kerucut bidik")
+		return
+	end
+	if pick.tr.model ~= lockedModel then lockedModel, lockSince = pick.tr.model, now end
+	showLock(pick.tr.model)
+	local best, bestAim, bestInfo = pick.tr, pick.aim, pick.info
+
+	local final
+	if cap and bestInfo then
+		if not calibReady then return end -- masih belajar hubungan kamera -> luncur: kamera dibiarkan
+		if lastLock and now - overrodeAt < 0.1 then
+			local err = math.deg(math.acos(math.clamp(cap.v.Unit:Dot(lastLock.launch), -1, 1)))
+			setStatus(("KUNCI: %s (%s) | v=%.0f | selisih busur %.1f°"):format(best.spec.name, fmtMoney(pick.price), speed, err))
+		end
+		final = cameraForLaunch(cf.Position, bestInfo.launch, calib.vec)
+	else
+		setStatus(("KUNCI: %s (%s)"):format(best.spec.name, fmtMoney(pick.price)))
+		final = cameraForAim(cf.Position, bestAim)
+	end
+	lastLock = { t = now, launch = bestInfo and bestInfo.launch or bestAim }
+	overrodeAt = now
+	camera.CFrame = (CFG.aimAlpha >= 0.999) and final or cf:Lerp(final, CFG.aimAlpha)
+end
+
+-- ===================== pengait ke game =====================
+local function trySet(t, k, v)
+	if pcall(function() t[k] = v end) then return true end
+	if setreadonly then
+		pcall(setreadonly, t, false)
+		return pcall(function() t[k] = v end)
+	end
+	return false
+end
+
+-- baca busur preview game
+local origArc
+if type(ShotRules) == "table" and type(ShotRules.arc) == "function" then
+	local orig = ShotRules.arc
+	local ok = trySet(ShotRules, "arc", function(o, v, g, t)
+		local c = capCtx
+		if c and typeof(o) == "Vector3" and typeof(v) == "Vector3" and type(g) == "number" then
+			local m = v.Magnitude
+			if m >= c.s1 * 0.8 and m <= c.s2 * 1.25 and math.abs(g - c.g) < 1 and (o - c.cam).Magnitude < 30 then
+				captured = { o = o, v = v, g = g, t = os.clock() }
+			end
+		end
+		return orig(o, v, g, t)
+	end)
+	if ok then origArc = orig end
+end
+
+-- ukur selisih titik awal lemparan asli (Service.throw / fire) dibanding perkiraan kita
+local hooked = {}
+local function onThrow(...)
+	local n = select("#", ...)
+	local args = { ... }
+	local cf = camera.CFrame
+	for i = 1, n do
+		local a = args[i]
+		if typeof(a) == "Vector3" and (a - cf.Position).Magnitude < 25 and math.abs(a.Magnitude - 1) > 0.02 then
+			if lastOrigin then
+				local b = cf:VectorToObjectSpace(a - lastOrigin)
+				if b.Magnitude < 12 then originBias = originBias and originBias:Lerp(b, 0.5) or b end
+			end
+			break
+		end
+	end
+end
+if type(Service) == "table" then
+	for _, key in ipairs({ "throw", "fire" }) do
+		local orig = rawget(Service, key)
+		if type(orig) == "function" then
+			Service[key] = function(...)
+				pcall(onThrow, ...)
+				return orig(...)
+			end
+			hooked[#hooked + 1] = { key, orig }
+		end
+	end
+end
+
+-- hitbox besar bawaan: skala ukuran kotak hit per spesies di data game (sisi klien)
+local sizeOrig = {}
+if liveData and HITBOX_SCALE ~= 1 then
+	for _, sp in ipairs(D.SPECIES) do
+		local sz = sp.size
+		if type(sz) == "table" and type(sz[1]) == "number" then
+			sizeOrig[sp] = { sz[1], sz[2], sz[3] }
+			for i = 1, 3 do trySet(sz, i, sizeOrig[sp][i] * HITBOX_SCALE) end
+		end
+	end
+end
+
+-- ===================== GUI (kartu di tab Hunting) =====================
+local card = UI.card(page, "HUNTING")
+UI.toggle(card, "ESP hewan", function() return CFG.espOn end, function() CFG.espOn = not CFG.espOn end)
+UI.toggle(card, "Aim assist", function() return CFG.aimOn end, function()
+	CFG.aimOn = not CFG.aimOn
+	lockedModel = nil
+end)
+local PRIORITY_TEXT = {
+	crosshair = "🎯 Prioritas bidik: Crosshair",
+	price = "💰 Prioritas bidik: Hewan termahal",
+}
+local prioBtn
+prioBtn = UI.button(card, PRIORITY_TEXT[CFG.priority], "soft", function()
+	CFG.priority = (CFG.priority == "crosshair") and "price" or "crosshair"
+	prioBtn.Text = PRIORITY_TEXT[CFG.priority]
+	lockedModel = nil
+end)
+statusBox = UI.status(card, 44)
+statusBox.Text = "Siap. Nyalakan ESP dan Aim assist."
+
+-- ===================== loop utama =====================
+for _, d in ipairs(workspace:GetDescendants()) do addCandidate(d) end
+conns[#conns + 1] = workspace.DescendantAdded:Connect(function(d) task.defer(addCandidate, d) end)
+
+-- pembaruan jejak berjalan tepat sebelum langkah bidik agar keduanya melihat posisi hewan frame yang sama
+RunService:BindToRenderStep("JestHuntTrack", Enum.RenderPriority.Last.Value - 1, function()
+	local now = os.clock()
+	for model, tr in pairs(tracks) do
+		if not model:IsDescendantOf(workspace) then removeTrack(model) else updateTrack(tr, now) end
+	end
+end)
+local aimErrShown = false
+RunService:BindToRenderStep("JestHuntAim", Enum.RenderPriority.Last.Value, function()
+	local ok, err = pcall(aimStep)
+	if not ok and not aimErrShown then
+		aimErrShown = true
+		setStatus("Error bidik: " .. tostring(err), true)
+	end
+end)
+
+local espAcc = 0
+conns[#conns + 1] = RunService.Heartbeat:Connect(function(dt)
+	espAcc += dt
+	if espAcc < 0.1 then return end
+	espAcc = 0
+	local nm = currentWeaponName()
+	local w = nm and weaponInfo(nm)
+	local dmg = (w and w.damage) or 1
+	local camPos = camera.CFrame.Position
+	for _, tr in pairs(tracks) do
+		local dist = (tr.pos - camPos).Magnitude
+		local on = CFG.espOn and dist <= CFG.espMaxDist
+		if tr.hl then tr.hl.Enabled = on end
+		if tr.bb then tr.bb.Enabled = on end
+		if on then
+			local parts = { tr.spec.name, ("%dm"):format(dist) }
+			local price = lootPrice[tr.spec.loot]
+			if price then parts[#parts + 1] = fmtMoney(price) end
+			parts[#parts + 1] = ("%d hit"):format(math.ceil((tr.spec.hp or 1) / dmg))
+			parts[#parts + 1] = ("%.0f st/s"):format(tr.vel.Magnitude)
+			if tr.spec.legend then parts[1] = "★ " .. parts[1] end
+			tr.lbl.Text = table.concat(parts, " · ")
+		end
+	end
+end)
+
+-- crosshair: tampil selama memegang tombak/ketapel, membidik atau tidak; posisi dihaluskan
+local crossYS
+conns[#conns + 1] = RunService.RenderStepped:Connect(function(dt)
+	if not cross then return end
+	local nm = currentWeaponName()
+	local show = nm == "HuntingSpear" or nm == "Slingshot"
+	if show and HuntStore then
+		local ok2, scope = pcall(function() return HuntStore.scope() end)
+		if ok2 and scope ~= nil then show = false end
+	end
+	cross.Visible = show
+	if show then
+		local target = crosshairY()
+		crossYS = crossYS and (crossYS + (target - crossYS) * math.min(1, dt * 14)) or target
+		cross.Position = UDim2.fromScale(0.5, crossYS)
+		local col = (os.clock() - lockSeen < 0.25) and Color3.fromRGB(255, 60, 60) or Color3.new(1, 1, 1)
+		for _, f in ipairs(crossParts) do f.BackgroundColor3 = col end
+	end
+end)
+
+-- ===== cleanup (satu jalur) =====
+env.HuntCleanup = function()
+	pcall(function() RunService:UnbindFromRenderStep("JestHuntAim") end)
+	pcall(function() RunService:UnbindFromRenderStep("JestHuntTrack") end)
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	if origArc and type(ShotRules) == "table" then trySet(ShotRules, "arc", origArc) end
+	if type(Service) == "table" then
+		for _, h in ipairs(hooked) do Service[h[1]] = h[2] end
+	end
+	for sp, o in pairs(sizeOrig) do
+		for i = 1, 3 do trySet(sp.size, i, o[i]) end
+	end
+	for m in pairs(tracks) do removeTrack(m) end
+	pcall(function() espFolder:Destroy() end)
+	if crossGui then pcall(function() crossGui:Destroy() end) end
+	env.HuntCleanup = nil
+end
+return true
+end
+
+-- ===================================================================
+-- TAG JESTHUB: logo melayang di atas kepala sesama pengguna script.
+-- Klien Roblox tidak bisa saling melihat script, jadi tiap pengguna melapor
+-- ke Firebase Realtime Database (PRESENCE_URL). Role orang lain TIDAK dibaca
+-- dari database, melainkan dari whitelist, sehingga tidak bisa dipalsukan.
+-- ===================================================================
+local function startTag(UI, page)
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+if env.JestTagCleanup then pcall(env.JestTagCleanup) end
+
+local READ_SECS = 1 -- jeda baca daftar: pengguna baru terdeteksi dalam kira-kira 1-2 detik
+local SEND_SECS = 2 -- jeda lapor posisi
+local HANG_SECS = 8 -- permintaan yang lebih lama dari ini tidak lagi ditunggu
+local EXPIRE_SECS = 15 -- laporan lebih tua dari ini dianggap sudah keluar
+local STYLE = {
+	Basic = { text = "BASIC", size = 40, ring = Color3.fromRGB(190, 190, 190), thick = 2, back = Color3.fromRGB(245, 245, 245) },
+	Premium = { text = "⭐ PREMIUM", size = 48, ring = Color3.fromRGB(255, 202, 24), thick = 4, back = Color3.fromRGB(255, 243, 196) },
+	Owner = { text = "👑 OWNER", size = 58, ring = Color3.fromRGB(235, 40, 90), thick = 5, back = Color3.fromRGB(60, 20, 70) },
+}
+
+local card = UI.card(page, "TAG JESTHUB")
+local statusBox = UI.status(card, 132)
+local function setStatus(text)
+	if statusBox.Text ~= text then statusBox.Text = text end
+end
+
+local send = (syn and syn.request) or (http and http.request) or request or http_request
+	or (fluxus and fluxus.request) or (krnl and krnl.request)
+local base = (string.gsub(PRESENCE_URL, "/+$", ""))
+if base == "" then
+	setStatus("Belum aktif: PRESENCE_URL di bagian atas script masih kosong.")
+	return true
+end
+if not send then
+	setStatus("Executor ini tidak punya fungsi request(), tag tidak bisa dipakai.")
+	return true
+end
+
+local alive = true
+local present = {} -- [userId] = { pos = Vector3 }
+local tags = {} -- [userId] = { gui, label, anchor, tier }
+local room = base .. "/jesthub/" .. (game.JobId ~= "" and game.JobId or "studio")
+local mine = room .. "/" .. lp.UserId .. ".json"
+
+local holderGui = lp:WaitForChild("PlayerGui") -- BillboardGui hanya bisa diklik andal dari PlayerGui
+local folder = Instance.new("Folder")
+folder.Name = "JestTagAnchors"
+folder.Parent = Workspace
+
+local function finite(n) -- koordinat
+	return type(n) == "number" and n == n and math.abs(n) < 1e6
+end
+local function validTime(n) -- detik epoch Unix (sekitar 1,8 miliar), jadi batasnya beda dari koordinat
+	return type(n) == "number" and n > 0 and n < 1e11
+end
+local function rootOf(player)
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if root and root:IsDescendantOf(Workspace) then return root end
+	return nil
+end
+local function call(method, url, body)
+	local ok, res = pcall(send, {
+		Url = url, Method = method, Body = body, Headers = { ["Content-Type"] = "application/json" },
+	})
+	if not ok then return nil, tostring(res) end
+	if not res or (res.StatusCode and res.StatusCode >= 300) then
+		return nil, "status " .. tostring(res and res.StatusCode)
+	end
+	return res.Body or ""
+end
+
+local function teleportTo(userId)
+	local target = Players:GetPlayerByUserId(userId)
+	local me = rootOf(lp)
+	local info = present[userId]
+	if not target or not me or not info then return end
+	local theirs = rootOf(target)
+	local goal
+	if theirs then
+		goal = theirs.CFrame * CFrame.new(0, 0, 3) -- tepat di belakangnya
+	else
+		goal = CFrame.new(info.pos + Vector3.new(0, 3, 0)) -- karakternya belum dimuat klien: pakai posisi laporan
+		pcall(function() lp:RequestStreamAroundAsync(info.pos) end)
+	end
+	local ch = lp.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if hum and hum.SeatPart then
+		hum.Sit = false
+		task.wait(0.1)
+	end
+	me.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+	ch:PivotTo(goal)
+end
+
+local lastTeleport = 0
+local function makeTag(userId, tier)
+	local st = STYLE[tier]
+	local bb = make("BillboardGui", {
+		Name = "JestTag", Size = UDim2.fromOffset(150, st.size + 34), AlwaysOnTop = true, Active = true,
+		LightInfluence = 0, MaxDistance = math.huge, ResetOnSpawn = false,
+		StudsOffsetWorldSpace = Vector3.new(0, 5, 0),
+	}, nil)
+	local btn = make("TextButton", {
+		AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 3), Size = UDim2.fromOffset(st.size, st.size),
+		BackgroundColor3 = st.back, Text = "JH", TextSize = 14, Font = Enum.Font.GothamBlack, TextColor3 = st.ring,
+		BorderSizePixel = 0, Active = true,
+	}, bb)
+	corner(btn, st.size // 2)
+	stroke(btn, st.ring, st.thick)
+	local img = make("ImageLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit,
+	}, btn)
+	corner(img, st.size // 2)
+	loadRemoteImage(img, LOGO_URL)
+	local text = make("TextLabel", {
+		Position = UDim2.fromOffset(0, st.size + 7), Size = UDim2.new(1, 0, 0, 27), BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = st.ring, TextStrokeTransparency = 0,
+		TextStrokeColor3 = Color3.new(0, 0, 0), Text = st.text,
+	}, bb)
+	btn.Activated:Connect(function()
+		if os.clock() - lastTeleport < 1 then return end
+		lastTeleport = os.clock()
+		pcall(teleportTo, userId)
+	end)
+	bb.Parent = holderGui
+	return { gui = bb, label = text, tier = tier }
+end
+
+local function dropTag(userId)
+	local t = tags[userId]
+	if not t then return end
+	t.gui:Destroy()
+	if t.anchor then t.anchor:Destroy() end
+	tags[userId] = nil
+end
+
+local function draw()
+	local me = rootOf(lp)
+	for userId in pairs(tags) do
+		if not present[userId] or not Players:GetPlayerByUserId(userId) then dropTag(userId) end
+	end
+	for userId, info in pairs(present) do
+		local player = Players:GetPlayerByUserId(userId)
+		if player then
+			local tier = Role.tierOf(player.Name)
+			if tier then
+				local t = tags[userId]
+				if t and (t.tier ~= tier or not t.gui.Parent) then dropTag(userId); t = nil end
+				if not t then
+					t = makeTag(userId, tier)
+					tags[userId] = t
+				end
+				local root = rootOf(player)
+				local at = root
+				if not root then
+					-- karakter di luar jangkauan streaming: tempelkan logo di posisi yang dilaporkan
+					if not t.anchor then
+						t.anchor = make("Part", {
+							Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+							Transparency = 1, Size = Vector3.new(0.2, 0.2, 0.2),
+						}, folder)
+					end
+					t.anchor.Position = info.pos
+					at = t.anchor
+				end
+				if t.gui.Adornee ~= at then t.gui.Adornee = at end
+				local label = STYLE[tier].text .. "\n" .. player.DisplayName
+				if me then label ..= (" · %d st"):format(math.floor((at.Position - me.Position).Magnitude)) end
+				if t.label.Text ~= label then t.label.Text = label end
+			end
+		end
+	end
+end
+
+local sendError = nil
+local function report()
+	local root = rootOf(lp)
+	if not root then return end
+	local p = root.Position
+	local _, err = call("PUT", mine, HttpService:JSONEncode({ t = Workspace:GetServerTimeNow(), x = p.X, y = p.Y, z = p.Z }))
+	sendError = err
+end
+
+local drawError = nil
+local newest = 0 -- nomor permintaan baca terakhir yang hasilnya dipakai
+local function sync(number)
+	local body, err = call("GET", room .. ".json")
+	if not body then return "Gagal membaca daftar: " .. err end
+	local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+	if not ok then return "Balasan database tidak bisa dibaca" end
+	if not alive or number < newest then return nil end -- balasan lama yang datang terlambat
+	newest = number
+	local now = Workspace:GetServerTimeNow()
+	local found, count, unknown = {}, 0, false
+	local entries, notes = 0, {}
+	if type(data) == "table" then
+		for key, v in pairs(data) do
+			entries += 1
+			local userId = tonumber(key)
+			if userId ~= lp.UserId then
+				local player = userId and Players:GetPlayerByUserId(userId)
+				if not player then
+					notes[#notes + 1] = tostring(key) .. ": tidak ada di server ini"
+				elseif not (type(v) == "table" and validTime(v.t) and finite(v.x) and finite(v.y) and finite(v.z)) then
+					notes[#notes + 1] = player.Name .. ": data rusak"
+				elseif math.abs(now - v.t) > EXPIRE_SECS then
+					notes[#notes + 1] = ("%s: laporan basi %d dtk"):format(player.Name, math.floor(now - v.t))
+				else
+					found[userId] = { pos = Vector3.new(v.x, v.y, v.z) }
+					if Role.tierOf(player.Name) then
+						count += 1
+					else
+						unknown = true
+						notes[#notes + 1] = player.Name .. ": tidak ada di whitelist"
+					end
+				end
+			end
+		end
+	end
+	present = found
+	if unknown then task.spawn(Role.refresh) end -- pelanggan yang baru ditambahkan ke whitelist
+	local shown = 0
+	for _ in pairs(tags) do shown += 1 end
+	if drawError then table.insert(notes, 1, "Gagal menggambar logo: " .. drawError) end
+	local lines = {
+		("Logo tampil: %d"):format(shown),
+		("Pengguna JestHUB lain: %d (ketuk logo untuk teleport)"):format(count),
+		("Server ...%s | data di database: %d | ID saya: %d"):format(string.sub(game.JobId, -6), entries, lp.UserId),
+	}
+	for i = 1, math.min(#notes, 3) do lines[#lines + 1] = notes[i] end
+	return table.concat(lines, "\n")
+end
+
+-- kirim dan baca berjalan sendiri-sendiri; satu permintaan lambat tidak menahan yang lain
+local function every(secs, work)
+	task.spawn(function()
+		local busySince, number = nil, 0
+		while alive do
+			if not busySince or os.clock() - busySince >= HANG_SECS then
+				busySince, number = os.clock(), number + 1
+				local current = number
+				task.spawn(function()
+					work(current)
+					if current == number then busySince = nil end
+				end)
+			end
+			task.wait(secs)
+		end
+	end)
+end
+every(SEND_SECS, function() pcall(report) end)
+every(READ_SECS, function(number)
+	local ok, result = pcall(sync, number)
+	if not alive then return end
+	if not ok then
+		setStatus("Error: " .. tostring(result))
+	elseif sendError then
+		setStatus("Gagal melapor: " .. sendError)
+	elseif result then
+		setStatus(result)
+	end
+end)
+lp.CharacterAdded:Connect(function(ch)
+	if alive and ch:WaitForChild("HumanoidRootPart", 10) then pcall(report) end
+end)
+task.spawn(function()
+	while alive do
+		local ok, why = pcall(draw)
+		drawError = if ok then nil else tostring(why)
+		task.wait(0.2)
+	end
+end)
+
+env.JestTagCleanup = function()
+	if not alive then return end
+	alive = false
+	task.spawn(function()
+		task.wait(1) -- beri waktu laporan yang sedang terkirim, agar tidak menghidupkan data lagi
+		call("DELETE", mine)
+	end)
+	for userId in pairs(tags) do dropTag(userId) end
+	pcall(function() folder:Destroy() end)
+	env.JestTagCleanup = nil
+end
+return true
+end
+
+-- ===================================================================
+-- MULAI DAN PENUTUPAN
+-- ===================================================================
+env.JestHubCleanup = function()
+	if not UI.alive then return end
+	UI.alive = false
+	if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
+	if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
+	if env.HuntCleanup then pcall(env.HuntCleanup) end
+	if env.JestTagCleanup then pcall(env.JestTagCleanup) end
+	for _, c in ipairs(hubConnections) do pcall(function() c:Disconnect() end) end
+	pcall(function() gui:Destroy() end)
+	env.JestHubCleanup = nil
+	env.CipowHubCleanup = nil
+end
+env.CipowHubCleanup = env.JestHubCleanup -- alias lama, kalau ada script lain yang masih memanggilnya
+
+-- satu fitur gagal dimuat tidak mematikan fitur lain
+local function start(name, page, fn, ...)
+	local ok, result = pcall(fn, UI, page, ...)
+	if not UI.alive then -- hub ditutup saat fitur masih memuat
+		if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
+		if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
+		if env.HuntCleanup then pcall(env.HuntCleanup) end
+		if env.JestTagCleanup then pcall(env.JestTagCleanup) end
+		return
+	end
+	if ok and result then return end
+	local why = ok and "modul game tidak termuat (lihat notifikasi)" or tostring(result)
+	warn("[JestHub] " .. name .. " gagal: " .. why)
+	local card = UI.card(page, name .. " GAGAL DIMUAT")
+	UI.status(card, 70).Text = why
+end
+-- ===== tab Profil: ringan, tidak menyentuh logika pancing/labirin/jual apa pun =====
+local function startProfile(UI, page)
+	-- ===== kartu avatar: foto profil bawaan Roblox + nama + pill role =====
+	local avatarCard = UI.card(page, nil)
+	local avatarRow = UI.place(avatarCard, make("Frame", {
+		Size = UDim2.new(1, 0, 0, 76), BackgroundTransparency = 1,
+	}, nil))
+
+	local avatarImg = make("ImageLabel", {
+		Position = UDim2.fromOffset(0, 2), Size = UDim2.fromOffset(72, 72),
+		BackgroundColor3 = Theme.cream, Image = "", ScaleType = Enum.ScaleType.Fit,
+	}, avatarRow)
+	corner(avatarImg, 36) -- bulat penuh, diameter = tinggi/lebar
+	stroke(avatarImg, Theme.yellowDeep, 2)
+	-- CATATAN KEBENARAN: Players:GetUserThumbnailAsync dengan ThumbnailType.HeadShot
+	-- adalah API resmi Roblox untuk foto avatar; ukuran "Size180x180" umum dipakai
+	-- tapi belum saya verifikasi lolos tanpa error di eksekutor Delta spesifik ini.
+	-- Dibungkus pcall: kalau gagal, lingkaran tetap kosong (krem), tidak error ke GUI lain.
+	task.spawn(function()
+		local ok, content, isReady = pcall(function()
+			return Players:GetUserThumbnailAsync(lp.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size180x180)
+		end)
+		if ok and content then avatarImg.Image = content end
+	end)
+
+	local nameCol = make("Frame", {
+		Position = UDim2.fromOffset(84, 0), Size = UDim2.new(1, -84, 0, 76), BackgroundTransparency = 1,
+	}, avatarRow)
+	label(nameCol, {
+		Position = UDim2.fromOffset(0, 2), Size = UDim2.new(1, 0, 0, 20), Text = lp.DisplayName,
+		Font = Enum.Font.GothamBlack, TextSize = 16, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	label(nameCol, {
+		Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 0, 16), Text = "@" .. lp.Name,
+		TextSize = 12, TextColor3 = Theme.textMuted, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local roleColor, roleText = Theme.off, "BASIC"
+	if Role.tier == "Owner" then roleColor, roleText = Theme.yellowDeep, "👑 OWNER"
+	elseif Role.tier == "Premium" then roleColor, roleText = Theme.yellow, "⭐ PREMIUM" end
+	local rolePill = make("TextLabel", {
+		Position = UDim2.fromOffset(0, 44), Size = UDim2.fromOffset(0, 22), AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundColor3 = roleColor, Text = "  " .. roleText .. "  ", TextSize = 11, Font = Enum.Font.GothamBold,
+		TextColor3 = (Role.tier == "Owner") and Theme.white or Theme.text, BorderSizePixel = 0,
+	}, nameCol)
+	corner(rolePill, 11)
+
+	-- ===== kartu akun: info lain + catatan whitelist + watermark =====
+	local card = UI.card(page, "AKUN")
+	local function row(labelText, valueText, valueColor)
+		local r = UI.place(card, make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.cream, BorderSizePixel = 0 }, nil))
+		corner(r, 8)
+		label(r, { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(0.42, 0, 1, 0), Text = labelText, TextSize = 12, TextColor3 = Theme.textMuted })
+		local v = label(r, {
+			Position = UDim2.new(0.42, 10, 0, 0), Size = UDim2.new(0.58, -20, 1, 0), Text = valueText, TextSize = 13,
+			Font = Enum.Font.GothamBold, TextColor3 = valueColor or Theme.text, TextXAlignment = Enum.TextXAlignment.Right,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		return v
+	end
+
+	-- CATATAN KEBENARAN: GetCountryRegionForPlayerAsync didokumentasikan Roblox
+	-- sebagai API untuk script SERVER. Saya belum verifikasi apakah Delta
+	-- mengizinkan pemanggilan ini dari sisi klien/executor; kalau gagal,
+	-- fallback di bawah ini yang tampil, bukan data yang dipaksakan/dikarang.
+	local countryVal = row("Negara", "Memuat...")
+	task.spawn(function()
+		local ok, region = pcall(function()
+			return game:GetService("LocalizationService"):GetCountryRegionForPlayerAsync(lp)
+		end)
+		if ok and type(region) == "string" and region ~= "" then
+			countryVal.Text = region
+		else
+			countryVal.Text = "Tidak diketahui"
+		end
+	end)
+
+	if Role.error then
+		UI.status(card, 46).Text = "Catatan whitelist: " .. Role.error
+	end
+
+	UI.place(card, label(nil, {
+		Size = UDim2.new(1, 0, 0, 16), Text = AUTHOR_WATERMARK, TextSize = 10,
+		TextColor3 = Theme.textMuted, TextXAlignment = Enum.TextXAlignment.Center,
+	}))
+	return true
+end
+
+task.spawn(start, "MANCING", fishPage, startFishing)
+task.spawn(start, "LABIRIN", mazePage, startMaze)
+task.spawn(start, "HUNTING", huntPage, startHunting)
+task.spawn(start, "PROFIL", profilePage, startProfile)
+task.spawn(start, "TAG", profilePage, startTag)
+
+task.spawn(function()
+	while UI.alive do
+		pcall(applyWindow)
+		task.wait(0.5)
+	end
+end)
+applyWindow()
