@@ -942,10 +942,11 @@ local OPT = {
 	StrikeMargin = 0.06,      -- jarak aman dari tepi zona Perfect (detik pada sweep)
 	FarCooldown = 600,        -- detik berhenti mencoba jual di tempat setelah server menolak 'far'
 	FarMoveRetry = 25,        -- coba lagi bila pemain sudah berpindah sejauh ini sejak ditolak 'far'
-	LockPosTol = 0.35,        -- geser horizontal (stud) sebelum dikembalikan
-	LockYawTol = math.rad(2), -- selisih arah badan sebelum dikembalikan
+	LockPosTol = 0.02,        -- geser horizontal (stud) sebelum dikembalikan (dikoreksi tiap langkah fisika + tiap frame)
+	LockYawTol = math.rad(0.2), -- selisih arah badan sebelum dikembalikan
 	LockResetDist = 15,       -- perpindahan sejauh ini dianggap teleport/dipindah game: simpan titik baru
-	LockResume = 0.35,        -- detik setelah joystick dilepas sebelum titik baru disimpan
+	LockSettle = 1.0,         -- detik menunggu setelah respawn sebelum badan dan kamera dikunci
+	LockCamSettle = 0.6,      -- detik menunggu kamera tenang setelah titik baru (kamera game dilepas dulu)
 	ReturnGuard = 3,          -- detik setelah teleport jual: titik pancing dipaksa, tidak diganti
 	SellDepths = { 2.5, 1.5 },  -- stud di bawah kaki penjual (titik tengah badan); dicoba berurutan bila 'far'
 	SellSurfaceFallback = false, -- true: bila bawah tanah ditolak 'far', coba di permukaan (terlihat orang lain)
@@ -1261,32 +1262,30 @@ elseif true then
 		warn("[FishAuto] lemparan Perfect tidak terpasang: " .. Cast.why)
 	end
 end
--- ===== kunci arah ke air =====
-local Lock = { anchor = nil, movedAt = -1e9, hum = nil, autoRotate = nil, controls = nil, fixes = 0 }
+-- ===== kunci badan + kamera selama auto pancing =====
+-- Selama Auto pancing ON: badan ditahan di satu titik (posisi + arah ke air) pada setiap langkah fisika dan setiap
+-- frame, kontrol gerak dimatikan, dan kamera dibekukan pada sudut pandang saat tombol ditekan (dinding/objek di dekat
+-- kamera tidak bisa lagi menggeser sudut pandang). Semuanya dilepas penuh begitu auto dimatikan.
+-- Selama transaksi Auto Jual (teleport ke penjual) kunci DITANGGUHKAN sepenuhnya (kontrol dan kamera dikembalikan ke game);
+-- titik badan dan sudut pandang tetap diingat dan dipasang lagi persis setelah karakter pulang ke titiknya.
+local Lock = {
+	anchor = nil,                      -- { pos, look, char }: titik dan arah badan
+	hum = nil, autoRotate = nil,       -- Humanoid yang AutoRotate-nya kita matikan
+	controls = nil, controlsOff = false,
+	cam = nil,                         -- { cf, fov }: sudut pandang yang dibekukan
+	camSaved = nil, camHeld = false,   -- pengaturan kamera game sebelum dibekukan
+	camAt = 0,                         -- kamera baru dibekukan setelah waktu ini (menunggu kamera tenang)
+	engaged = false,                   -- badan sedang ditahan (dipakai jalur cepat Stepped/RenderStepped)
+	charSeen = nil, settleUntil = 0, fixes = 0,
+}
 local function flatLook(cf)
 	local v = cf.LookVector
 	local f = Vector3.new(v.X, 0, v.Z)
 	return f.Magnitude > 0.01 and f.Unit or nil
 end
-local function lockError(cur, anchor)
-	local d = cur.Position - anchor.pos
-	local dist = math.sqrt(d.X * d.X + d.Z * d.Z)
-	local look = flatLook(cur)
-	if not look then return dist, math.pi end
-	return dist, math.acos(math.clamp(look:Dot(anchor.look), -1, 1))
-end
 local function restoreAutoRotate()
 	if Lock.hum then pcall(function() Lock.hum.AutoRotate = Lock.autoRotate end) end
 	Lock.hum, Lock.autoRotate = nil, nil
-end
-local function releaseLock()
-	restoreAutoRotate()
-	Lock.anchor = nil
-end
-local function captureAnchor()
-	local root = getRoot()
-	local look = root and flatLook(root.CFrame)
-	Lock.anchor = look and { pos = root.Position, look = look, char = lp.Character } or nil
 end
 local function getControls()
 	if not Lock.controls then
@@ -1296,57 +1295,176 @@ local function getControls()
 	end
 	return Lock.controls
 end
-local function userMoving(hum)
+-- kontrol hanya dinyalakan kembali bila KITA yang mematikannya (tidak menimpa pengaturan game lain)
+local function disableControls()
+	if Lock.controlsOff then return end
 	local c = getControls()
-	if c then
-		local ok, m = pcall(function() return c:GetMoveVector().Magnitude end)
-		if ok and m > 0.1 then return true end
-	end
-	-- cadangan: MoveDirection hanya dipercaya saat idle (saat minigame bisa berasal dari game)
-	return peek(Store.stage) == "idle" and peek(Store.play) == nil and hum.MoveDirection.Magnitude > 0.1
+	if c and pcall(function() c:Disable() end) then Lock.controlsOff = true end
 end
-local function lockFrame()
-	if not S.fishOn then return end
-	-- Lock tetap menyimpan anchor, tetapi tidak mengoreksi posisi selama seluruh transaksi Auto Sell.
-	-- Ini mencegah Heartbeat lock menarik karakter kembali saat teleport ke penjual atau pulang.
-	if S.tripBusy or S.tripMoving then restoreAutoRotate() return end
+local function enableControls()
+	if not Lock.controlsOff then return end
+	Lock.controlsOff = false
+	local c = getControls()
+	if c then pcall(function() c:Enable() end) end
+end
+local function startCamHold()
+	local cam = workspace.CurrentCamera
+	if not cam or Lock.camHeld then return end
+	if not Lock.cam then Lock.cam = { cf = cam.CFrame, fov = cam.FieldOfView } end
+	Lock.camSaved = { type = cam.CameraType, subject = cam.CameraSubject }
+	Lock.camHeld, Lock.camAt = true, 0
+	pcall(function()
+		cam.CameraType = Enum.CameraType.Scriptable
+		cam.CFrame = Lock.cam.cf
+		cam.FieldOfView = Lock.cam.fov
+	end)
+end
+local function stopCamHold()
+	if not Lock.camHeld then return end
+	local saved = Lock.camSaved
+	Lock.camHeld, Lock.camSaved = false, nil
+	local cam = workspace.CurrentCamera
+	if cam and saved then
+		pcall(function()
+			cam.CameraType = saved.type
+			if saved.subject and cam.CameraSubject ~= saved.subject then cam.CameraSubject = saved.subject end
+		end)
+	end
+end
+local function ensureCam(now)
+	if not Lock.camHeld and now >= Lock.camAt then startCamHold() end
+end
+-- dipasang di akhir setiap frame (setelah skrip kamera game): kamera selalu kembali ke sudut pandang yang dikunci
+local function camStep()
+	if not Lock.camHeld or not Lock.cam then return end
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	if cam.CameraType ~= Enum.CameraType.Scriptable then cam.CameraType = Enum.CameraType.Scriptable end
+	cam.CFrame = Lock.cam.cf
+	cam.FieldOfView = Lock.cam.fov
+end
+-- tangguhkan: semua dikembalikan ke game, tetapi titik dan sudut pandang tetap diingat
+local function suspendLock()
+	Lock.engaged = false
+	restoreAutoRotate()
+	enableControls()
+	stopCamHold()
+end
+-- lepas penuh (auto dimatikan, karakter mati, atau modul ditutup)
+local function releaseLock()
+	suspendLock()
+	Lock.anchor, Lock.cam, Lock.camAt = nil, nil, 0
+	Lock.charSeen, Lock.settleUntil = nil, 0
+end
+local function captureAnchor()
+	local root = getRoot()
+	local look = root and flatLook(root.CFrame)
+	Lock.anchor = look and { pos = root.Position, look = look, char = lp.Character } or nil
+end
+-- tahan badan: posisi horizontal dan arah dikembalikan ke titik kunci, kecepatan horizontal dinolkan
+-- (tinggi tetap mengikuti fisika agar tidak melawan gravitasi/kemiringan tanah)
+local function holdBody(root, a)
+	local cur = root.CFrame
+	local p = cur.Position
+	local dx, dz = p.X - a.pos.X, p.Z - a.pos.Z
+	local look = flatLook(cur)
+	local angle = look and math.acos(math.clamp(look:Dot(a.look), -1, 1)) or math.pi
+	if math.sqrt(dx * dx + dz * dz) > OPT.LockPosTol or angle > OPT.LockYawTol then
+		local pos = Vector3.new(a.pos.X, p.Y, a.pos.Z)
+		root.CFrame = CFrame.lookAt(pos, pos + a.look)
+		Lock.fixes += 1
+	end
+	local v = root.AssemblyLinearVelocity
+	if v.X ~= 0 or v.Z ~= 0 then root.AssemblyLinearVelocity = Vector3.new(0, v.Y, 0) end
+	if root.AssemblyAngularVelocity.Magnitude > 0 then root.AssemblyAngularVelocity = Vector3.new(0, 0, 0) end
+end
+-- jalur cepat: hanya menahan badan (dipanggil sebelum fisika, setelah fisika, dan sebelum gambar)
+local function lockQuick()
+	if not Lock.engaged then return end
+	local a, root = Lock.anchor, getRoot()
+	if a and root and a.char == lp.Character then holdBody(root, a) end
+end
+-- jalur lengkap (tiap Heartbeat): memutuskan apakah kunci aktif dan menyiapkan semuanya
+local function lockStep()
+	if not S.fishOn then
+		if Lock.engaged or Lock.camHeld or Lock.controlsOff or Lock.anchor then releaseLock() end
+		return
+	end
+	-- Auto Jual: jangan menarik karakter selama seluruh transaksi (menunggu idle, teleport, jual, pulang)
+	if S.tripBusy or S.tripMoving then suspendLock() return end
 	local ch = lp.Character
 	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
 	local root = getRoot()
 	if not (hum and root and alive()) then releaseLock() return end
+	local now = os.clock()
+	if Lock.charSeen ~= ch then
+		-- karakter baru (respawn): tunggu sampai tenang, lalu kunci di tempat barunya
+		releaseLock()
+		Lock.charSeen, Lock.settleUntil = ch, now + OPT.LockSettle
+	end
+	if now < Lock.settleUntil then return end
 	local flying = false
 	if Fun and Fun.isFlying then
 		local ok, v = pcall(Fun.isFlying, lp)
 		flying = ok and v == true
 	end
-	local now = os.clock()
-	if hum.SeatPart or flying or userMoving(hum) then
-		Lock.movedAt = now
-		releaseLock()
+	if flying then -- terbang: kontrol dan kamera dikembalikan, titik baru diambil setelah mendarat
+		suspendLock()
+		Lock.anchor, Lock.cam = nil, nil
 		return
 	end
-	if now - Lock.movedAt < OPT.LockResume then return end
+	if hum.SeatPart then -- duduk: badan sudah ditahan kursi; kontrol tetap mati dan kamera tetap beku
+		Lock.engaged, Lock.anchor = false, nil
+		restoreAutoRotate()
+		disableControls()
+		ensureCam(now)
+		return
+	end
 	if not Lock.anchor or Lock.anchor.char ~= ch then captureAnchor() end
 	local a = Lock.anchor
 	if not a then return end
-	local dist, angle = lockError(root.CFrame, a)
-	if dist > OPT.LockResetDist and now >= (S.returnUntil or 0) then captureAnchor() return end
+	local p = root.Position
+	local dx, dz = p.X - a.pos.X, p.Z - a.pos.Z
+	if math.sqrt(dx * dx + dz * dz) > OPT.LockResetDist and now >= (S.returnUntil or 0) then
+		-- dipindah jauh oleh game (bukan perjalanan jual kita): titik baru; kamera ikut diambil ulang setelah tenang
+		captureAnchor()
+		stopCamHold()
+		Lock.cam, Lock.camAt = nil, now + OPT.LockCamSettle
+		a = Lock.anchor
+		if not a then return end
+	end
 	if Lock.hum ~= hum then
 		restoreAutoRotate()
 		Lock.hum, Lock.autoRotate = hum, hum.AutoRotate
 	end
 	hum.AutoRotate = false
-	if dist > OPT.LockPosTol or angle > OPT.LockYawTol then
-		local pos = Vector3.new(a.pos.X, root.Position.Y, a.pos.Z) -- tinggi mengikuti fisika
-		root.CFrame = CFrame.lookAt(pos, pos + a.look)
-		local vel = root.AssemblyLinearVelocity
-		root.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
-		root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-		Lock.fixes += 1
-	end
+	disableControls()
+	Lock.engaged = true
+	holdBody(root, a)
+	ensureCam(now)
 end
+-- dipanggil saat tombol Auto pancing ditekan: titik, arah, dan sudut pandang saat itu langsung dikunci
+local function lockNow()
+	local ch = lp.Character
+	if not (ch and getRoot() and alive()) then return end
+	Lock.charSeen, Lock.settleUntil = ch, 0
+	captureAnchor()
+	startCamHold()
+	lockStep()
+end
+connect(RunService.Stepped, function()
+	if S.alive then safe("lock", lockQuick) end
+end)
 connect(RunService.Heartbeat, function()
-	if S.alive then safe("lock", lockFrame) end
+	if S.alive then safe("lock", lockStep) end
+end)
+pcall(function() RunService:UnbindFromRenderStep("FishLockBody") end)
+pcall(function() RunService:UnbindFromRenderStep("FishLockCam") end)
+RunService:BindToRenderStep("FishLockBody", Enum.RenderPriority.Last.Value - 1, function()
+	if S.alive then safe("lock", lockQuick) end
+end)
+RunService:BindToRenderStep("FishLockCam", Enum.RenderPriority.Last.Value, function()
+	if S.alive then safe("lockcam", camStep) end
 end)
 
 -- ===== auto pancing =====
@@ -1415,8 +1533,7 @@ local function setFish(on)
 	S.holdUntil, S.holdReason = 0, nil
 	releaseLock()
 	if on then
-		Lock.movedAt = -1e9
-		captureAnchor() -- arah saat tombol ditekan = arah ke air
+		lockNow() -- badan, kontrol, dan kamera membeku di titik/arah saat tombol ditekan (= arah ke air) sebelum apa pun jalan
 		-- mulai bersih: matikan dulu lalu nyalakan, agar efek AutoPilot dihitung ulang
 		autoOn(false)
 		if not S.fishOn then return end -- dimatikan lagi selagi handler game masih menunggu
@@ -2156,6 +2273,8 @@ env.FishAutoCleanup = function()
 	S.alive = false
 	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
 	pcall(function() RunService:UnbindFromRenderStep("FishAutoPerfect") end)
+	pcall(function() RunService:UnbindFromRenderStep("FishLockBody") end)
+	pcall(function() RunService:UnbindFromRenderStep("FishLockCam") end)
 	S.fightActive = false
 	if S.fishOn then pcall(autoOn, false) end
 	if S.goHome then pcall(S.goHome) end -- ditutup saat masih di bawah tanah
