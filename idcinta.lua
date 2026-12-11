@@ -4422,6 +4422,11 @@ if Role.tier == "Owner" then
 end
 if hidden then task.spawn(call, "DELETE", mine) end
 
+-- Semua role: tidak menggambar logo orang lain di layar sendiri. Posisi sendiri tetap dikirim.
+local hideOthersFile = "jesthub_sembunyi_lain_" .. lp.UserId .. ".txt"
+local hideOthers = false
+pcall(function() hideOthers = isfile(hideOthersFile) and readfile(hideOthersFile) == "1" end)
+
 local function teleportTo(userId)
 	local target = Players:GetPlayerByUserId(userId)
 	local me = rootOf(lp)
@@ -4591,8 +4596,9 @@ end
 local function draw()
 	local me = rootOf(lp)
 	for userId in pairs(tags) do
-		if not present[userId] or not Players:GetPlayerByUserId(userId) then dropTag(userId) end
+		if hideOthers or not present[userId] or not Players:GetPlayerByUserId(userId) then dropTag(userId) end
 	end
+	if hideOthers then return end
 	for userId, info in pairs(present) do
 		local player = Players:GetPlayerByUserId(userId)
 		if player then
@@ -4685,6 +4691,13 @@ task.spawn(function()
 		pcall(draw)
 		task.wait(0.2)
 	end
+end)
+
+local tagCard = UI.card(page, "TAMPILAN TAG")
+UI.toggle(tagCard, "Hide Other's Tag", function() return hideOthers end, function()
+	hideOthers = not hideOthers
+	pcall(function() writefile(hideOthersFile, hideOthers and "1" or "0") end)
+	pcall(draw)
 end)
 
 if Role.tier == "Owner" then
