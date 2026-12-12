@@ -25,6 +25,7 @@ return {
 		"wtfjester",
 		"jesterlikeyou",
 		"qwerlorem6969",
+		"bannedmeplsTalonHAHA",
 	},
 	Basic = {
 		"",
