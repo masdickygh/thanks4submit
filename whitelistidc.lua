@@ -22,8 +22,8 @@ return {
 		"",
 	},
 	Premium = {
-		"wtfjester",
-		"jesterlikeyou",
+		"officialaet1037",
+		"du4rdbruh5598",
 		"patricia_onna1",
 		"bannedmeplsTalonHAHA",
 		"Shannel1818",
