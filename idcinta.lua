@@ -4809,9 +4809,7 @@ local detached = {} -- SurfaceAppearance yang dilepas sementara
 local detachedParent = setmetatable({}, { __mode = "v" }) -- induk asli, lemah supaya part yang sudah hancur tidak tertahan
 local addedConns = {}
 local queue, qHead, qTail = {}, 1, 0
-local scanDone, scanTotal, scanFinished = 0, 0, true
-local fps, fpsBefore = 0, nil
-local opts = { fullbright = false, compat = false, hide3d = false }
+local hide3d = false
 local origQuality
 
 -- ===== akses properti yang aman =====
@@ -4955,28 +4953,13 @@ local function applyGlobals()
 	guard(Lighting, "EnvironmentDiffuseScale", 0)
 	guard(Lighting, "EnvironmentSpecularScale", 0)
 	guard(Lighting, "FogEnd", 1e9)
+	guard(Lighting, "Technology", Enum.Technology.Compatibility) -- tingkat pencahayaan terendah; butuh sethiddenproperty, kalau tidak ada dilewati
 	local terrain = Workspace:FindFirstChildOfClass("Terrain")
 	if terrain then
 		guard(terrain, "WaterWaveSize", 0)
 		guard(terrain, "WaterWaveSpeed", 0)
 		guard(terrain, "WaterReflectance", 0)
 		guard(terrain, "Decoration", false) -- rumput terrain; butuh sethiddenproperty
-	end
-end
-local function applyOptions()
-	if opts.fullbright and active then
-		guard(Lighting, "Ambient", Color3.fromRGB(190, 190, 190))
-		guard(Lighting, "OutdoorAmbient", Color3.fromRGB(190, 190, 190))
-		guard(Lighting, "Brightness", 2.5)
-	else
-		unguard(Lighting, "Ambient")
-		unguard(Lighting, "OutdoorAmbient")
-		unguard(Lighting, "Brightness")
-	end
-	if opts.compat and active then
-		guard(Lighting, "Technology", Enum.Technology.Compatibility)
-	else
-		unguard(Lighting, "Technology")
 	end
 end
 local function setQuality(on)
@@ -4992,22 +4975,19 @@ local function setQuality(on)
 	end)
 end
 local function apply3d()
-	pcall(function() RunService:Set3dRenderingEnabled(not opts.hide3d) end)
+	pcall(function() RunService:Set3dRenderingEnabled(not hide3d) end)
 end
 
 -- ===== pemindaian dunia (dipecah per bingkai supaya tidak membekukan game) =====
 local function scanWorld(myGen, myScan)
 	for _, inst in ipairs(Lighting:GetDescendants()) do pcall(degrade, inst) end
 	local list = Workspace:GetDescendants()
-	scanTotal = #list
 	for i = 1, #list do
 		if gen ~= myGen or scanId ~= myScan or not active then return end
 		local inst = list[i]
 		if inst.Parent and not isHub(inst) then pcall(degrade, inst) end
-		scanDone = i
 		if i % CHUNK == 0 then task.wait() end
 	end
-	if gen == myGen and scanId == myScan then scanFinished = true end
 end
 local function enqueue(inst)
 	if active then
@@ -5042,11 +5022,8 @@ local function turnOn()
 	gen += 1
 	scanId += 1
 	local myGen, myScan = gen, scanId
-	fpsBefore = fps
-	scanDone, scanTotal, scanFinished = 0, 0, false
 	setQuality(true)
 	applyGlobals()
-	applyOptions()
 	addedConns[#addedConns + 1] = Workspace.DescendantAdded:Connect(enqueue)
 	addedConns[#addedConns + 1] = Lighting.DescendantAdded:Connect(enqueue)
 	task.spawn(scanWorld, myGen, myScan)
@@ -5082,84 +5059,21 @@ local function turnOff()
 	end)
 end
 
-local function rescan()
-	if not active then return end
-	scanId += 1
-	local myGen, myScan = gen, scanId
-	scanDone, scanTotal, scanFinished = 0, 0, false
-	applyGlobals()
-	applyOptions()
-	task.spawn(scanWorld, myGen, myScan)
-end
-
--- ===== pengukur FPS =====
-local frames, stamp = 0, os.clock()
-local fpsConn = RunService.Heartbeat:Connect(function()
-	frames += 1
-	local t = os.clock()
-	local dt = t - stamp
-	if dt >= 1 then
-		fps = frames / dt
-		frames, stamp = 0, t
-	end
-end)
-
 -- ===== GUI =====
 local card = UI.card(page, "LOW GRAPHIC")
-UI.toggle(card, "Low Graphic (Semua Efek Mati)", function() return active end, function()
+UI.toggle(card, "Low Graphic", function() return active end, function()
 	if active then turnOff() else turnOn() end
 end)
-local status = UI.status(card, 62)
-UI.place(card, UI.label(nil, {
-	Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextSize = 11, TextColor3 = UI.theme.textMuted,
-	Text = "Dimatikan: bloom, blur, sunrays, color correction, depth of field, atmosphere dan kabut, bayangan, pantulan, "
-		.. "lampu, partikel, trail, beam, api dan asap, awan, ombak dan pantulan air, rumput terrain, bintang dan benda langit.\n"
-		.. "Part di map: material SmoothPlastic, tanpa pantulan dan bayangan, mesh mode Performance, tekstur dan decal "
-		.. "dihilangkan, grafis Level 1. Semua dipulihkan saat dimatikan.",
-}))
-
-local optCard = UI.card(page, "OPSI LANJUTAN")
-UI.toggle(optCard, "Terang Merata (Fullbright)", function() return opts.fullbright end, function()
-	opts.fullbright = not opts.fullbright
-	applyOptions()
-end)
-UI.toggle(optCard, "Mode Compatibility (eksperimental)", function() return opts.compat end, function()
-	opts.compat = not opts.compat
-	applyOptions()
-end)
-UI.toggle(optCard, "Matikan Render 3D (khusus AFK)", function() return opts.hide3d end, function()
-	opts.hide3d = not opts.hide3d
+UI.toggle(card, "Matikan Render 3D (AFK)", function() return hide3d end, function()
+	hide3d = not hide3d
 	apply3d()
-end)
-UI.button(optCard, "Terapkan Ulang ke Seluruh Dunia", "soft", rescan)
-
-task.spawn(function()
-	while alive and UI.alive do
-		pcall(function()
-			local now = math.floor(fps + 0.5)
-			if active then
-				local before = (fpsBefore and fpsBefore > 0) and tostring(math.floor(fpsBefore + 0.5)) or "-"
-				local progress
-				if scanFinished then
-					progress = ("Dunia diproses: %d objek"):format(scanDone)
-				else
-					progress = ("Memproses dunia: %d/%d"):format(scanDone, scanTotal)
-				end
-				status.Text = ("FPS sekarang: %d (sebelum aktif: %s)\n%s\nLow Graphic: AKTIF"):format(now, before, progress)
-			else
-				status.Text = ("FPS sekarang: %d\nLow Graphic: mati"):format(now)
-			end
-		end)
-		task.wait(0.5)
-	end
 end)
 
 env.JestGfxCleanup = function()
 	if not alive then return end
 	alive = false
 	turnOff()
-	pcall(function() fpsConn:Disconnect() end)
-	if opts.hide3d then pcall(function() RunService:Set3dRenderingEnabled(true) end) end
+	if hide3d then pcall(function() RunService:Set3dRenderingEnabled(true) end) end
 	env.JestGfxCleanup = nil
 end
 return true
@@ -5290,12 +5204,7 @@ task.spawn(start, "LABIRIN", mazePage, startMaze)
 task.spawn(start, "HUNTING", huntPage, startHunting)
 task.spawn(start, "PROFIL", profilePage, startProfile)
 task.spawn(start, "GRAFIK", gfxSub, startGraphics)
-task.spawn(function()
-	start("TAG", tagSub, startTag)
-	if UI.alive and tagSub.order == 0 then
-		UI.status(UI.card(tagSub, "NAME TAG"), 44).Text = "Name Tag tidak aktif di sesi ini (executor tanpa request() atau URL presence kosong)."
-	end
-end)
+task.spawn(start, "TAG", tagSub, startTag)
 
 task.spawn(function()
 	while UI.alive do
