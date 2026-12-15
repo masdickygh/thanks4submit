@@ -5,6 +5,7 @@
   Logika fitur lama (mancing, labirin, jual, dsb.) TIDAK diubah; yang ditambah
   hanya branding, tab Profil, dan gerbang role di sekitar modul Labirin.
   Tab Hunting (ESP, aim assist, prioritas bidik, crosshair) ditambahkan: khusus Premium/Owner.
+  Tab Misc ditambahkan (sebelum Profil): sub-menu Graphic (Low Graphic) dan Name Tag (dipindah dari Profil).
   STATUS: diuji dengan mock di Luau CLI. Di dalam game, BELUM diuji.
 ]]
 
@@ -28,6 +29,7 @@ if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
 if env.HuntCleanup then pcall(env.HuntCleanup) end
 if env.JestTagCleanup then pcall(env.JestTagCleanup) end
+if env.JestGfxCleanup then pcall(env.JestGfxCleanup) end
 if env.RitmadaHunt and env.RitmadaHunt.unload then pcall(env.RitmadaHunt.unload) end -- script Hunting terpisah versi lama
 
 -- ===================================================================
@@ -522,7 +524,7 @@ local tabBar = make("Frame", {
 corner(tabBar, 10)
 stroke(tabBar)
 padding(tabBar, 3, 3)
-local TAB_TOTAL = 4
+local TAB_TOTAL = 5
 local tabIndicator = make("Frame", {
 	Position = UDim2.new(0, 1, 0, 0), Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundColor3 = Color3.new(1, 1, 1),
 	BorderSizePixel = 0, ZIndex = 1,
@@ -725,6 +727,52 @@ function UI.setBadge(text)
 end
 UI.connect = hubConnect
 
+-- sub-menu di dalam satu tab: deretan tombol di atas, tiap tombol membuka satu "sub-halaman" berisi kartu.
+-- Sub-halaman dipakai persis seperti page biasa oleh UI.card/UI.place (punya .frame dan .order).
+function UI.subMenu(page, names)
+	page.order += 1
+	local bar = make("Frame", {
+		Size = UDim2.new(1, -16, 0, 32), BackgroundColor3 = Theme.white, BorderSizePixel = 0, LayoutOrder = page.order,
+	}, page.frame)
+	corner(bar, 10)
+	stroke(bar)
+	padding(bar, 3, 3)
+	local subs, buttons = {}, {}
+	local count = #names
+	local function show(index)
+		for i, sub in ipairs(subs) do
+			local on = i == index
+			sub.frame.Visible = on
+			FX.tween(buttons[i], 0.2, {
+				BackgroundColor3 = on and Theme.yellow or Theme.cream,
+				TextColor3 = on and Theme.onAccent or Theme.textMuted,
+			})
+		end
+	end
+	for i, name in ipairs(names) do
+		local btn = make("TextButton", {
+			Position = UDim2.new((i - 1) / count, 1, 0, 0), Size = UDim2.new(1 / count, -2, 1, 0),
+			BackgroundColor3 = Theme.cream, Text = name, TextSize = 12, Font = Enum.Font.GothamBold,
+			TextColor3 = Theme.textMuted, BorderSizePixel = 0,
+		}, bar)
+		corner(btn, 8)
+		FX.interactive(btn, 8)
+		buttons[i] = btn
+		page.order += 1
+		local frame = make("Frame", {
+			Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+			BorderSizePixel = 0, LayoutOrder = page.order, Visible = false,
+		}, page.frame)
+		local layout = make("UIListLayout", {
+			Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		}, frame)
+		subs[i] = { frame = frame, layout = layout, order = 0, name = name }
+		hubConnect(btn.Activated, function() show(i) end)
+	end
+	show(1)
+	return subs
+end
+
 local switching = false -- mencegah ketukan ganda saat animasi berjalan
 hubConnect(minBtn.Activated, function()
 	if switching then return end
@@ -869,6 +917,9 @@ if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
 	huntPage.tab.Text = "🔒 Hunting"
 	huntPage.tab.TextColor3 = Theme.textMuted
 end
+local miscPage = UI.page("🧰", "Misc")
+local miscSubs = UI.subMenu(miscPage, { "Graphic", "Name Tag" })
+local gfxSub, tagSub = miscSubs[1], miscSubs[2]
 local profilePage = UI.page("👤", "Profil")
 
 -- ===================================================================
@@ -4724,6 +4775,397 @@ return true
 end
 
 -- ===================================================================
+-- MISC > GRAPHIC: LOW GRAPHIC
+-- Semua perubahan disimpan nilai aslinya dan dipulihkan penuh saat dimatikan
+-- atau saat hub ditutup. Efek hiasan buatan hub sendiri (folder MazeNav dan
+-- JestTagAnchors di Workspace) dilewati supaya jalur labirin dan tag tidak rusak.
+-- ===================================================================
+local function startGraphics(UI, page)
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local env = (getgenv and getgenv()) or _G
+if env.JestGfxCleanup then pcall(env.JestGfxCleanup) end
+
+local CHUNK = 400 -- objek diproses per bingkai saat memindai dunia
+local QUEUE_PER_FRAME = 150 -- objek baru (streaming) diproses per bingkai
+-- properti tersembunyi: hanya bisa lewat gethiddenproperty/sethiddenproperty milik executor
+local HIDDEN = { Technology = true, Decoration = true }
+local SWITCH_OFF = {
+	Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true,
+	PointLight = true, SpotLight = true, SurfaceLight = true,
+}
+local POST = {
+	BloomEffect = true, BlurEffect = true, ColorCorrectionEffect = true,
+	DepthOfFieldEffect = true, SunRaysEffect = true,
+}
+local HUB_ROOTS = { "MazeNav", "JestTagAnchors" }
+
+local alive, active = true, false
+local gen, scanId = 0, 0 -- naik setiap ON/OFF atau pindai ulang; pekerja lama berhenti sendiri
+local saved = setmetatable({}, { __mode = "k" }) -- [instans] = { [properti] = nilai asli }
+local guards = {} -- [instans] = { [properti] = { value, conn } }: properti yang dijaga agar tidak dikembalikan permainan
+local detached = {} -- SurfaceAppearance yang dilepas sementara
+local detachedParent = setmetatable({}, { __mode = "v" }) -- induk asli, lemah supaya part yang sudah hancur tidak tertahan
+local addedConns = {}
+local queue, qHead, qTail = {}, 1, 0
+local scanDone, scanTotal, scanFinished = 0, 0, true
+local fps, fpsBefore = 0, nil
+local opts = { fullbright = false, compat = false, hide3d = false }
+local origQuality
+
+-- ===== akses properti yang aman =====
+local function getP(inst, prop) return inst[prop] end
+local function setP(inst, prop, value) inst[prop] = value end
+local function readProp(inst, prop)
+	if HIDDEN[prop] and gethiddenproperty then
+		local ok, value = pcall(gethiddenproperty, inst, prop)
+		return ok, value
+	end
+	return pcall(getP, inst, prop)
+end
+local function writeProp(inst, prop, value)
+	if HIDDEN[prop] and sethiddenproperty then
+		return (pcall(sethiddenproperty, inst, prop, value))
+	end
+	return (pcall(setP, inst, prop, value))
+end
+-- always = true: nilai asli dicatat walau sama (dipakai properti yang dijaga)
+local function setProp(inst, prop, value, always)
+	local okRead, cur = readProp(inst, prop)
+	if not okRead then return false end
+	if cur == value and not always then return true end
+	if not writeProp(inst, prop, value) then return false end
+	local rec = saved[inst]
+	if not rec then rec = {}; saved[inst] = rec end
+	if rec[prop] == nil then rec[prop] = cur end
+	return true
+end
+local function restoreProp(inst, prop)
+	local rec = saved[inst]
+	if rec and rec[prop] ~= nil then
+		writeProp(inst, prop, rec[prop])
+		rec[prop] = nil
+	end
+end
+local function restoreInst(inst)
+	local rec = saved[inst]
+	if not rec then return end
+	saved[inst] = nil
+	for prop, value in pairs(rec) do writeProp(inst, prop, value) end
+end
+
+-- ===== properti yang dijaga: kalau permainan mengubahnya lagi, dipaksa balik =====
+local function guard(inst, prop, value)
+	if not setProp(inst, prop, value, true) then return end
+	if HIDDEN[prop] then return end
+	local okRead, readback = readProp(inst, prop)
+	if okRead then value = readback end -- nilai float32 hasil baca, supaya pembanding tidak salah
+	local g = guards[inst]
+	if not g then g = {}; guards[inst] = g end
+	local entry = g[prop]
+	if entry then entry.value = value; return end
+	entry = { value = value }
+	g[prop] = entry
+	local okc, conn = pcall(function()
+		return inst:GetPropertyChangedSignal(prop):Connect(function()
+			if not (active and alive) then return end
+			local ok, cur = readProp(inst, prop)
+			if ok and cur ~= entry.value then
+				local rec = saved[inst]
+				if rec then rec[prop] = cur end -- permainan memilih nilai baru: itu yang dipulihkan nanti
+				writeProp(inst, prop, entry.value)
+			end
+		end)
+	end)
+	if okc then entry.conn = conn end
+end
+local function unguard(inst, prop)
+	local g = guards[inst]
+	local entry = g and g[prop]
+	if entry then
+		if entry.conn then pcall(function() entry.conn:Disconnect() end) end
+		g[prop] = nil
+	end
+	restoreProp(inst, prop)
+end
+local function clearGuards()
+	for _, g in pairs(guards) do
+		for _, entry in pairs(g) do
+			if entry.conn then pcall(function() entry.conn:Disconnect() end) end
+		end
+	end
+	guards = {}
+end
+
+local function isHub(inst)
+	for _, name in ipairs(HUB_ROOTS) do
+		local root = Workspace:FindFirstChild(name)
+		if root and inst:IsDescendantOf(root) then return true end
+	end
+	return false
+end
+
+-- ===== menurunkan satu instans =====
+local function degrade(inst)
+	local cn = inst.ClassName
+	if cn == "ParticleEmitter" then
+		setProp(inst, "Enabled", false)
+		setProp(inst, "Rate", 0)
+		setProp(inst, "Lifetime", NumberRange.new(0)) -- :Emit() tetap dipanggil game, tapi partikel langsung mati
+	elseif SWITCH_OFF[cn] then
+		setProp(inst, "Enabled", false)
+	elseif POST[cn] or cn == "Clouds" then
+		guard(inst, "Enabled", false)
+	elseif cn == "Atmosphere" then
+		guard(inst, "Density", 0)
+		guard(inst, "Offset", 0)
+		guard(inst, "Haze", 0)
+		guard(inst, "Glare", 0)
+	elseif cn == "Sky" then
+		guard(inst, "StarCount", 0)
+		guard(inst, "CelestialBodiesShown", false)
+	elseif cn == "Decal" or cn == "Texture" then
+		setProp(inst, "Transparency", 1)
+	elseif cn == "SurfaceAppearance" then
+		local parent = inst.Parent
+		if parent then
+			detached[#detached + 1] = inst
+			detachedParent[inst] = parent
+			pcall(setP, inst, "Parent", nil)
+		end
+	elseif inst:IsA("BasePart") then
+		if cn == "Terrain" then return end
+		setProp(inst, "CastShadow", false)
+		setProp(inst, "Material", Enum.Material.SmoothPlastic)
+		setProp(inst, "Reflectance", 0)
+		setProp(inst, "MaterialVariant", "")
+		if cn == "MeshPart" or cn == "UnionOperation" then
+			setProp(inst, "RenderFidelity", Enum.RenderFidelity.Performance)
+		end
+	elseif inst:IsA("Model") then
+		setProp(inst, "LevelOfDetail", Enum.ModelLevelOfDetail.StreamingMesh)
+	end
+end
+
+-- ===== pengaturan global (Lighting, Terrain, kualitas) =====
+local function applyGlobals()
+	guard(Lighting, "GlobalShadows", false)
+	guard(Lighting, "ShadowSoftness", 0)
+	guard(Lighting, "EnvironmentDiffuseScale", 0)
+	guard(Lighting, "EnvironmentSpecularScale", 0)
+	guard(Lighting, "FogEnd", 1e9)
+	local terrain = Workspace:FindFirstChildOfClass("Terrain")
+	if terrain then
+		guard(terrain, "WaterWaveSize", 0)
+		guard(terrain, "WaterWaveSpeed", 0)
+		guard(terrain, "WaterReflectance", 0)
+		guard(terrain, "Decoration", false) -- rumput terrain; butuh sethiddenproperty
+	end
+end
+local function applyOptions()
+	if opts.fullbright and active then
+		guard(Lighting, "Ambient", Color3.fromRGB(190, 190, 190))
+		guard(Lighting, "OutdoorAmbient", Color3.fromRGB(190, 190, 190))
+		guard(Lighting, "Brightness", 2.5)
+	else
+		unguard(Lighting, "Ambient")
+		unguard(Lighting, "OutdoorAmbient")
+		unguard(Lighting, "Brightness")
+	end
+	if opts.compat and active then
+		guard(Lighting, "Technology", Enum.Technology.Compatibility)
+	else
+		unguard(Lighting, "Technology")
+	end
+end
+local function setQuality(on)
+	pcall(function()
+		local r = settings().Rendering
+		if on then
+			if origQuality == nil then origQuality = r.QualityLevel end
+			if r.QualityLevel ~= Enum.QualityLevel.Level01 then r.QualityLevel = Enum.QualityLevel.Level01 end
+		elseif origQuality ~= nil then
+			r.QualityLevel = origQuality
+			origQuality = nil
+		end
+	end)
+end
+local function apply3d()
+	pcall(function() RunService:Set3dRenderingEnabled(not opts.hide3d) end)
+end
+
+-- ===== pemindaian dunia (dipecah per bingkai supaya tidak membekukan game) =====
+local function scanWorld(myGen, myScan)
+	for _, inst in ipairs(Lighting:GetDescendants()) do pcall(degrade, inst) end
+	local list = Workspace:GetDescendants()
+	scanTotal = #list
+	for i = 1, #list do
+		if gen ~= myGen or scanId ~= myScan or not active then return end
+		local inst = list[i]
+		if inst.Parent and not isHub(inst) then pcall(degrade, inst) end
+		scanDone = i
+		if i % CHUNK == 0 then task.wait() end
+	end
+	if gen == myGen and scanId == myScan then scanFinished = true end
+end
+local function enqueue(inst)
+	if active then
+		qTail += 1
+		queue[qTail] = inst
+	end
+end
+local function queueLoop(myGen)
+	while alive and active and gen == myGen do
+		local n = 0
+		while qHead <= qTail and n < QUEUE_PER_FRAME do
+			local inst = queue[qHead]
+			queue[qHead] = nil
+			qHead += 1
+			n += 1
+			if inst.Parent and not isHub(inst) then pcall(degrade, inst) end
+		end
+		if qHead > qTail then queue, qHead, qTail = {}, 1, 0 end
+		task.wait()
+	end
+end
+local function maintainLoop(myGen)
+	while alive and active and gen == myGen do
+		task.wait(2)
+		if alive and active and gen == myGen then setQuality(true) end -- mode kualitas otomatis bisa menaikkannya lagi
+	end
+end
+
+local function turnOn()
+	if active or not alive then return end
+	active = true
+	gen += 1
+	scanId += 1
+	local myGen, myScan = gen, scanId
+	fpsBefore = fps
+	scanDone, scanTotal, scanFinished = 0, 0, false
+	setQuality(true)
+	applyGlobals()
+	applyOptions()
+	addedConns[#addedConns + 1] = Workspace.DescendantAdded:Connect(enqueue)
+	addedConns[#addedConns + 1] = Lighting.DescendantAdded:Connect(enqueue)
+	task.spawn(scanWorld, myGen, myScan)
+	task.spawn(queueLoop, myGen)
+	task.spawn(maintainLoop, myGen)
+end
+
+local function turnOff()
+	if not active then return end
+	active = false
+	gen += 1
+	scanId += 1
+	local myGen = gen
+	for _, c in ipairs(addedConns) do pcall(function() c:Disconnect() end) end
+	addedConns = {}
+	clearGuards()
+	queue, qHead, qTail = {}, 1, 0
+	setQuality(false)
+	task.spawn(function()
+		local list = {}
+		for inst in pairs(saved) do list[#list + 1] = inst end
+		for i = 1, #list do
+			if gen ~= myGen then return end -- dinyalakan lagi di tengah jalan: sisanya tetap tercatat
+			restoreInst(list[i])
+			if i % CHUNK == 0 then task.wait() end
+		end
+		for i = 1, #detached do
+			local sa = detached[i]
+			local parent = detachedParent[sa]
+			if parent and parent:IsDescendantOf(game) then pcall(setP, sa, "Parent", parent) end
+		end
+		detached = {}
+	end)
+end
+
+local function rescan()
+	if not active then return end
+	scanId += 1
+	local myGen, myScan = gen, scanId
+	scanDone, scanTotal, scanFinished = 0, 0, false
+	applyGlobals()
+	applyOptions()
+	task.spawn(scanWorld, myGen, myScan)
+end
+
+-- ===== pengukur FPS =====
+local frames, stamp = 0, os.clock()
+local fpsConn = RunService.Heartbeat:Connect(function()
+	frames += 1
+	local t = os.clock()
+	local dt = t - stamp
+	if dt >= 1 then
+		fps = frames / dt
+		frames, stamp = 0, t
+	end
+end)
+
+-- ===== GUI =====
+local card = UI.card(page, "LOW GRAPHIC")
+UI.toggle(card, "Low Graphic (Semua Efek Mati)", function() return active end, function()
+	if active then turnOff() else turnOn() end
+end)
+local status = UI.status(card, 62)
+UI.place(card, UI.label(nil, {
+	Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextSize = 11, TextColor3 = UI.theme.textMuted,
+	Text = "Dimatikan: bloom, blur, sunrays, color correction, depth of field, atmosphere dan kabut, bayangan, pantulan, "
+		.. "lampu, partikel, trail, beam, api dan asap, awan, ombak dan pantulan air, rumput terrain, bintang dan benda langit.\n"
+		.. "Part di map: material SmoothPlastic, tanpa pantulan dan bayangan, mesh mode Performance, tekstur dan decal "
+		.. "dihilangkan, grafis Level 1. Semua dipulihkan saat dimatikan.",
+}))
+
+local optCard = UI.card(page, "OPSI LANJUTAN")
+UI.toggle(optCard, "Terang Merata (Fullbright)", function() return opts.fullbright end, function()
+	opts.fullbright = not opts.fullbright
+	applyOptions()
+end)
+UI.toggle(optCard, "Mode Compatibility (eksperimental)", function() return opts.compat end, function()
+	opts.compat = not opts.compat
+	applyOptions()
+end)
+UI.toggle(optCard, "Matikan Render 3D (khusus AFK)", function() return opts.hide3d end, function()
+	opts.hide3d = not opts.hide3d
+	apply3d()
+end)
+UI.button(optCard, "Terapkan Ulang ke Seluruh Dunia", "soft", rescan)
+
+task.spawn(function()
+	while alive and UI.alive do
+		pcall(function()
+			local now = math.floor(fps + 0.5)
+			if active then
+				local before = (fpsBefore and fpsBefore > 0) and tostring(math.floor(fpsBefore + 0.5)) or "-"
+				local progress
+				if scanFinished then
+					progress = ("Dunia diproses: %d objek"):format(scanDone)
+				else
+					progress = ("Memproses dunia: %d/%d"):format(scanDone, scanTotal)
+				end
+				status.Text = ("FPS sekarang: %d (sebelum aktif: %s)\n%s\nLow Graphic: AKTIF"):format(now, before, progress)
+			else
+				status.Text = ("FPS sekarang: %d\nLow Graphic: mati"):format(now)
+			end
+		end)
+		task.wait(0.5)
+	end
+end)
+
+env.JestGfxCleanup = function()
+	if not alive then return end
+	alive = false
+	turnOff()
+	pcall(function() fpsConn:Disconnect() end)
+	if opts.hide3d then pcall(function() RunService:Set3dRenderingEnabled(true) end) end
+	env.JestGfxCleanup = nil
+end
+return true
+end
+
+-- ===================================================================
 -- MULAI DAN PENUTUPAN
 -- ===================================================================
 env.JestHubCleanup = function()
@@ -4733,6 +5175,7 @@ env.JestHubCleanup = function()
 	if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
 	if env.HuntCleanup then pcall(env.HuntCleanup) end
 	if env.JestTagCleanup then pcall(env.JestTagCleanup) end
+	if env.JestGfxCleanup then pcall(env.JestGfxCleanup) end
 	for _, c in ipairs(hubConnections) do pcall(function() c:Disconnect() end) end
 	pcall(function() gui:Destroy() end)
 	env.JestHubCleanup = nil
@@ -4748,6 +5191,7 @@ local function start(name, page, fn, ...)
 		if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
 		if env.HuntCleanup then pcall(env.HuntCleanup) end
 		if env.JestTagCleanup then pcall(env.JestTagCleanup) end
+		if env.JestGfxCleanup then pcall(env.JestGfxCleanup) end
 		return
 	end
 	if ok and result then return end
@@ -4845,7 +5289,13 @@ task.spawn(start, "MANCING", fishPage, startFishing)
 task.spawn(start, "LABIRIN", mazePage, startMaze)
 task.spawn(start, "HUNTING", huntPage, startHunting)
 task.spawn(start, "PROFIL", profilePage, startProfile)
-task.spawn(start, "TAG", profilePage, startTag)
+task.spawn(start, "GRAFIK", gfxSub, startGraphics)
+task.spawn(function()
+	start("TAG", tagSub, startTag)
+	if UI.alive and tagSub.order == 0 then
+		UI.status(UI.card(tagSub, "NAME TAG"), 44).Text = "Name Tag tidak aktif di sesi ini (executor tanpa request() atau URL presence kosong)."
+	end
+end)
 
 task.spawn(function()
 	while UI.alive do
