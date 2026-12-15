@@ -27,6 +27,7 @@ return {
 		"patricia_onna1",
 		"bannedmeplsTalonHAHA",
 		"Shannel1818",
+		"herpikun",
 	},
 	Basic = {
 		"",
