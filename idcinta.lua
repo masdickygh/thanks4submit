@@ -63,7 +63,7 @@ local BRAND = { title = "JestHUB", subtitle = "IndoCamp Hub" }
 -- jadi fitur yang terkunci untuk role Free tidak pernah sempat dibuat
 -- sama sekali (bukan cuma disembunyikan di tampilan).
 -- ===================================================================
-local Role = { tier = "Basic", ready = false, source = "default", blocked = false }
+local Role = { tier = "Free", ready = false, source = "default", blocked = false }
 do
 	local requestFn = (syn and syn.request) or (http and http.request) or request or http_request
 		or (fluxus and fluxus.request) or (krnl and krnl.request)
@@ -99,15 +99,25 @@ do
 		if not chunk then return nil, "whitelist gagal di-parse: " .. tostring(loadErr) end
 		local ok, list = pcall(chunk)
 		if not ok or type(list) ~= "table" then
-			return nil, "format whitelist tidak sesuai (harus return table Owner/Premium/Basic)"
+			return nil, "format whitelist tidak sesuai (harus return table Owner/Premium/Basic/Blacklist)"
 		end
 		return list
 	end
+	-- nama key blacklist dicocokkan longgar (Blacklist / blacklist / Blaclist)
+	local function blacklisted(list, name)
+		for key, names in pairs(list) do
+			local low = type(key) == "string" and string.lower(key)
+			if (low == "blacklist" or low == "blaclist") and matches(names, name) then return true end
+		end
+		return false
+	end
+	-- blacklist selalu menang; yang tidak terdaftar di mana pun menjadi Free
 	local function tierIn(list, name)
+		if blacklisted(list, name) then return "Blacklist" end
 		if matches(list.Owner, name) then return "Owner" end
 		if matches(list.Premium, name) then return "Premium" end
 		if matches(list.Basic, name) then return "Basic" end
-		return nil
+		return "Free"
 	end
 	local STAGGER, ROUND = 3, 20 -- jalur berikutnya dimulai tiap 3 dtk; satu putaran paling lama 20 dtk
 	local function fetchList()
@@ -157,7 +167,7 @@ do
 	end
 
 	local tier = tierIn(list, lp.Name)
-	if tier then Role.tier = tier else Role.tier, Role.blocked = "Blocked", true end
+	Role.tier, Role.blocked = tier, tier == "Blacklist"
 	Role.ready, Role.source, Role.list = true, "remote", list
 	-- role pemain lain (untuk tag). nil = tidak terdaftar.
 	function Role.tierOf(name)
@@ -165,7 +175,7 @@ do
 	end
 	local refreshedAt = -1e9
 	function Role.refresh()
-		if os.clock() - refreshedAt < 15 then return end
+		if os.clock() - refreshedAt < 60 then return end
 		refreshedAt = os.clock()
 		local fresh = fetchList()
 		if fresh then Role.list = fresh end
@@ -173,11 +183,11 @@ do
 	print("[JestHub] " .. AUTHOR_WATERMARK)
 	print(("[JestHub] role %s: %s (%s)"):format(lp.Name, Role.tier, Role.source))
 end
+Role.paid = Role.tier == "Premium" or Role.tier == "Owner"
 env.JestHubRole = Role
 
 -- ===================================================================
--- Username tidak terdaftar di whitelist mana pun (whitelist berhasil
--- dibaca, tapi nama tidak cocok di Owner/Premium/Basic) -> hentikan sesi.
+-- Username masuk daftar blacklist di whitelist -> hentikan sesi.
 -- CATATAN KEBENARAN: Player:Kick() didokumentasikan Roblox sebagai API
 -- SERVER. Banyak script client/executor memanggilnya pada LocalPlayer
 -- sendiri untuk memutus koneksi sendiri dan itu BIASANYA berhasil, tapi
@@ -188,7 +198,7 @@ env.JestHubRole = Role
 -- atau fitur (mancing/labirin/profil) yang dibangun untuk username ini.
 -- ===================================================================
 if Role.blocked then
-	warn("[JestHub] username " .. lp.Name .. " tidak terdaftar di whitelist manapun -> menghentikan script")
+	warn("[JestHub] username " .. lp.Name .. " masuk blacklist -> menghentikan script")
 	pcall(function() lp:Kick("JestHUB: Mau ngapain? 😹") end)
 	task.wait(0.2)
 	pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, lp) end)
@@ -763,6 +773,30 @@ function UI.status(card, height)
 	padding(box, 8, 6)
 	return box
 end
+-- kartu gembok seragam, dengan tombol salin username Discord owner
+local DISCORD_OWNER = "jestkidding_"
+function UI.lockCard(page, title, subject)
+	local card = UI.card(page, "🔒 " .. title)
+	UI.place(card, label(nil, {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextSize = 12,
+		Text = ("%s terkunci untuk Role %s, tingkatkan role ke Discord owner : @%s"):format(subject or "Tab", Role.tier, DISCORD_OWNER),
+	}))
+	local idle, busy = "Salin username Discord", false
+	local copy = UI.place(card, button(nil, idle, UDim2.fromOffset(180, 28), "soft"))
+	copy.TextSize = 11
+	hubConnect(copy.Activated, function()
+		if busy then return end
+		busy = true
+		local clip = setclipboard or toclipboard
+		local ok = clip and pcall(clip, DISCORD_OWNER) -- tanpa tanda @
+		copy.Text = ok and "✓ Tersalin" or ("Salin manual: " .. DISCORD_OWNER)
+		task.delay(2, function()
+			busy = false
+			copy.Text = idle
+		end)
+	end)
+	return card
+end
 function UI.setBadge(text)
 	badge.Text = text or BRAND.subtitle
 end
@@ -949,12 +983,13 @@ end
 
 local fishPage = UI.page("🎣", "Fishing")
 local huntPage = UI.page("🏹", "Hunting")
-if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+if not Role.paid then
 	UI.lockTab(huntPage)
 end
 local divePage = UI.page("🤿", "Diving")
+if Role.tier == "Free" then UI.lockTab(divePage) end
 local mazePage = UI.page("🧭", "Maze")
-if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+if not Role.paid then
 	UI.lockTab(mazePage)
 end
 local miscPage = UI.page("🧰", "Misc")
@@ -1289,7 +1324,7 @@ local Cast = { method = nil, why = nil, calls = 0, asked = nil, reachPower = nil
 -- gerbang role: untuk Basic, CastRules.heldFor TIDAK dipasangi pembungkus sama
 -- sekali, jadi lemparan jatuh ke power bawaan game (acak sesuai timing pemain/
 -- auto), bukan dipaksa Perfect. Premium/Owner tetap dapat lemparan Perfect.
-if Role.tier == "Basic" then
+if not Role.paid then
 	warn("[FishAuto] role Basic: lemparan Perfect tidak dipasang (acak seperti bawaan game)")
 elseif true then
 	local ok, err = pcall(function()
@@ -2073,12 +2108,8 @@ safe("tas", refreshBag)
 -- dibangun (tidak ada toggle, tidak ada loop baca threshold, tidak ada tombol
 -- jual manual). Auto Pancing di atas sama sekali tidak digerbangi. =====
 local refreshRarity, refreshThr
-if Role.tier == "Basic" then
-	local lockCard = UI.card(page, "FAVORIT & JUAL TERKUNCI")
-	UI.place(lockCard, UI.label(nil, {
-		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
-		Text = "Auto Favorit dan Auto Jual khusus role Premium/Owner. Role kamu saat ini: Basic. Auto Pancing di atas tetap aktif penuh.",
-	}))
+if not Role.paid then
+	UI.lockCard(page, "FAVORIT & JUAL", "Fitur Auto Favorit dan Auto Jual")
 	S.favOn, S.sellOn = false, false
 	refreshRarity = function() end
 	refreshThr = function() end
@@ -2212,13 +2243,13 @@ end
 env.FishAutoWorkers = workers
 -- gerbang role, lapis kedua: untuk Basic, loop fav/jual tidak pernah dijadwalkan
 -- sama sekali, terlepas dari nilai S.favOn/S.sellOn kapan pun itu diubah.
-if Role.tier ~= "Basic" then
+if Role.paid then
 	addWorker("fav", OPT.TickSecs, function()
 		if S.favOn then favoritePass() end
 	end)
 end
 addWorker("fish", OPT.TickSecs, fishTick)
-if Role.tier ~= "Basic" then
+if Role.paid then
 	addWorker("sell", 1, sellTick)
 end
 addWorker("ui", OPT.TickSecs, function()
@@ -2278,12 +2309,8 @@ local lp = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 
 -- ===== gerbang role: untuk selain Premium/Owner, modul Labirin TIDAK PERNAH dibangun =====
-if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
-	local lockCard = UI.card(page, "LABIRIN TERKUNCI")
-	UI.place(lockCard, UI.label(nil, {
-		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
-		Text = "Fitur Labirin khusus role Premium/Owner. Role kamu saat ini: " .. tostring(Role.tier) .. ".",
-	}))
+if not Role.paid then
+	UI.lockCard(page, "LABIRIN")
 	return true
 end
 
@@ -3652,12 +3679,8 @@ local lp = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 
 -- ===== gerbang role: untuk selain Premium/Owner, modul Hunting TIDAK PERNAH dibangun =====
-if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
-	local lockCard = UI.card(page, "HUNTING TERKUNCI")
-	UI.place(lockCard, UI.label(nil, {
-		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
-		Text = "Fitur Hunting khusus role Premium/Owner. Role kamu saat ini: " .. tostring(Role.tier) .. ".",
-	}))
+if not Role.paid then
+	UI.lockCard(page, "HUNTING")
 	return true
 end
 
@@ -4460,6 +4483,8 @@ local SEND_SECS = 2 -- jeda lapor posisi
 local HANG_SECS = 8 -- permintaan yang lebih lama dari ini tidak lagi ditunggu
 local EXPIRE_SECS = 15 -- laporan lebih tua dari ini dianggap sudah keluar
 local STYLE = {
+	-- Free sengaja polos: lebih kecil, cincin tipis diam, tanpa animasi
+	Free = { text = "FREE", size = 32, ring = Color3.fromRGB(125, 128, 140), thick = 1, back = Color3.fromRGB(205, 207, 214) },
 	Basic = { text = "BASIC", size = 40, ring = Color3.fromRGB(190, 190, 190), thick = 2, back = Color3.fromRGB(245, 245, 245) },
 	Premium = { text = "⭐ PREMIUM", size = 48, ring = Color3.fromRGB(255, 202, 24), thick = 4, back = Color3.fromRGB(255, 243, 196) },
 	Owner = { text = "👑 OWNER", size = 58, ring = Color3.fromRGB(235, 40, 90), thick = 5, back = Color3.fromRGB(60, 20, 70) },
@@ -4652,10 +4677,12 @@ local function makeTag(userId, tier)
 	}, bb)
 	corner(btn, st.size // 2)
 	local ringLine = stroke(btn, st.ring, st.thick)
-	if tier ~= "Owner" then UI.fx.spinStroke(ringLine, st.ring, Color3.new(1, 1, 1), 2.6) end
-	if tier ~= "Basic" then UI.fx.halo(btn, st.ring, st.size // 2, tier == "Owner" and 1.2 or 1.7, 1.4) end
-	UI.fx.tween(btn, 1.1, { Position = UDim2.new(0.5, 0, 0, top + 10) }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true) -- melayang naik turun
-	UI.fx.pop(btn, 0.1, 0.5)
+	if tier == "Basic" or tier == "Premium" then UI.fx.spinStroke(ringLine, st.ring, Color3.new(1, 1, 1), 2.6) end
+	if tier == "Premium" or tier == "Owner" then UI.fx.halo(btn, st.ring, st.size // 2, tier == "Owner" and 1.2 or 1.7, 1.4) end
+	if tier ~= "Free" then
+		UI.fx.tween(btn, 1.1, { Position = UDim2.new(0.5, 0, 0, top + 10) }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true) -- melayang naik turun
+		UI.fx.pop(btn, 0.1, 0.5)
+	end
 	local img = make("ImageLabel", {
 		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit,
 	}, btn)
@@ -4668,6 +4695,7 @@ local function makeTag(userId, tier)
 	}, bb)
 	if tier == "Owner" then ownerEffects(bb, btn, ringLine, text, st.size, top) end
 	btn.Activated:Connect(function()
+		if Role.tier == "Free" then return end -- teleport lewat tag bukan fitur Free
 		if os.clock() - lastTeleport < 1 then return end
 		lastTeleport = os.clock()
 		pcall(teleportTo, userId)
@@ -4694,7 +4722,7 @@ local function draw()
 		local player = Players:GetPlayerByUserId(userId)
 		if player then
 			local tier = Role.tierOf(player.Name)
-			if tier then
+			if STYLE[tier] then -- blacklist tidak diberi tag
 				local t = tags[userId]
 				if t and (t.tier ~= tier or not t.gui.Parent) then dropTag(userId); t = nil end
 				if not t then
@@ -4747,7 +4775,7 @@ local function sync(number)
 			if player and type(v) == "table" and validTime(v.t) and finite(v.x) and finite(v.y) and finite(v.z)
 				and math.abs(now - v.t) <= EXPIRE_SECS then
 				found[userId] = { pos = Vector3.new(v.x, v.y, v.z) }
-				if not Role.tierOf(player.Name) then unknown = true end
+				if Role.tierOf(player.Name) == "Free" then unknown = true end
 			end
 		end
 	end
@@ -4826,6 +4854,10 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local env = (getgenv and getgenv()) or _G
 if env.JestGfxCleanup then pcall(env.JestGfxCleanup) end
+if Role.tier == "Free" then
+	UI.lockCard(page, "GRAPHIC")
+	return true
+end
 
 local CHUNK = 400 -- objek diproses per bingkai saat memindai dunia
 local QUEUE_PER_FRAME = 150 -- objek baru (streaming) diproses per bingkai
@@ -5125,6 +5157,10 @@ end
 -- Auto Favorit dan Auto Jual khusus Premium/Owner.
 -- ===================================================================
 local function startDiving(UI, page)
+if Role.tier == "Free" then
+	UI.lockCard(page, "DIVING")
+	return true
+end
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -5809,11 +5845,7 @@ dropdown(collectCard, "Prioritas", { "Rarity", "Harga" }, nil, "priority")
 
 -- ===== gerbang role: untuk Basic, kontrol Auto Favorit & Auto Jual TIDAK PERNAH dibangun =====
 if locked then
-	local lockCard = UI.card(page, "FAVORIT & JUAL TERKUNCI")
-	UI.place(lockCard, UI.label(nil, {
-		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
-		Text = "Auto Favorit dan Auto Jual khusus role Premium/Owner. Role kamu saat ini: Basic. ESP, Auto Collect, dan Auto Napas tetap aktif.",
-	}))
+	UI.lockCard(page, "FAVORIT & JUAL", "Fitur Auto Favorit dan Auto Jual")
 else
 	local favCard = UI.card(page, "AUTO FAVORIT")
 	toggle(favCard, "Auto favorit", "favorite")
@@ -5973,7 +6005,7 @@ local function startProfile(UI, page)
 		Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 0, 16), Text = "@" .. lp.Name,
 		TextSize = 12, TextColor3 = Theme.textMuted, TextTruncate = Enum.TextTruncate.AtEnd,
 	})
-	local roleColor, roleText = Theme.off, "BASIC"
+	local roleColor, roleText = Theme.off, string.upper(Role.tier)
 	if Role.tier == "Owner" then roleColor, roleText = Theme.yellowDeep, "👑 OWNER"
 	elseif Role.tier == "Premium" then roleColor, roleText = Theme.yellow, "⭐ PREMIUM" end
 	local rolePill = make("TextLabel", {
@@ -5983,7 +6015,7 @@ local function startProfile(UI, page)
 	}, nameCol)
 	corner(rolePill, 11)
 	FX.pop(rolePill, 0.4, 0.6)
-	if Role.tier ~= "Basic" then FX.shimmer(rolePill, Color3.fromRGB(225, 225, 225), Color3.new(1, 1, 1), 1.8) end
+	if Role.paid then FX.shimmer(rolePill, Color3.fromRGB(225, 225, 225), Color3.new(1, 1, 1), 1.8) end
 
 	-- ===== kartu akun: info lain + catatan whitelist + watermark =====
 	local card = UI.card(page, "AKUN")
