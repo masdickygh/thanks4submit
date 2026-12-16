@@ -2,7 +2,7 @@
   JestHUB - IndoCamp (Delta, mobile)
   Gabungan Fish Autopilot v4 + Maze Navigator + tab Profil, dengan role
   (Free/Premium/Owner) yang diperiksa dari whitelist jarak jauh sebelum GUI dibangun.
-  Logika fitur lama (mancing, labirin, jual, dsb.) TIDAK diubah; yang ditambah
+  Logika fitur lama (Fishing, labirin, jual, dsb.) TIDAK diubah; yang ditambah
   hanya branding, tab Profil, dan gerbang role di sekitar modul Labirin.
   Tab Hunting (ESP, aim assist, prioritas bidik, crosshair) ditambahkan: khusus Premium/Owner.
   Tab Diving (ESP, auto collect, auto napas; auto favorit/jual terkunci untuk Basic).
@@ -185,7 +185,7 @@ env.JestHubRole = Role
 -- bereaksi, percobaan kedua di bawah memaksa re-teleport ke tempat yang
 -- sama (reload paksa). Yang PASTI terjadi walau keduanya gagal: script
 -- berhenti total persis di baris ini — tidak ada satu pun bagian GUI
--- atau fitur (mancing/labirin/profil) yang dibangun untuk username ini.
+-- atau fitur (Fishing/labirin/profil) yang dibangun untuk username ini.
 -- ===================================================================
 if Role.blocked then
 	warn("[JestHub] username " .. lp.Name .. " tidak terdaftar di whitelist manapun -> menghentikan script")
@@ -521,18 +521,18 @@ local minBtn = headerButton("—", 100, Theme.cream, Theme.text)
 local maxBtn = headerButton("□", 68, Theme.cream, Theme.text)
 local closeBtn = headerButton("X", 36, Theme.danger, Theme.snow)
 
+-- bar tab ringkas: tab lain hanya ikon, tab aktif melebar menampilkan namanya
 local tabBar = make("Frame", {
-	Position = UDim2.fromOffset(8, 52), Size = UDim2.new(1, -16, 0, 32), BackgroundColor3 = Theme.white, BorderSizePixel = 0,
+	Position = UDim2.fromOffset(8, 52), Size = UDim2.new(1, -16, 0, 34), BackgroundColor3 = Theme.headerBg, BorderSizePixel = 0,
 }, window)
-corner(tabBar, 10)
+corner(tabBar, 17)
 stroke(tabBar)
 padding(tabBar, 3, 3)
-local TAB_TOTAL = 6
+local TAB_ACTIVE_WEIGHT = 2.6 -- lebar tab aktif dibanding tab ikon
 local tabIndicator = make("Frame", {
-	Position = UDim2.new(0, 1, 0, 0), Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundColor3 = Color3.new(1, 1, 1),
-	BorderSizePixel = 0, ZIndex = 1,
+	Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 1,
 }, tabBar)
-corner(tabIndicator, 8)
+corner(tabIndicator, 14)
 make("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(255, 222, 96), Color3.fromRGB(240, 168, 20)), Rotation = 90 }, tabIndicator)
 
 local bubble = make("TextButton", {
@@ -585,17 +585,36 @@ local function applyWindow()
 	end
 end
 
+-- posisi dan lebar memakai skala, jadi ikut menyesuaikan saat jendela diubah ukurannya
+local function layoutTabs(animate)
+	local total = #pages - 1 + TAB_ACTIVE_WEIGHT
+	local before = 0
+	for _, p in ipairs(pages) do
+		local on = p == activePage
+		local weight = on and TAB_ACTIVE_WEIGHT or 1
+		local position, size = UDim2.new(before / total, 1, 0, 0), UDim2.new(weight / total, -2, 1, 0)
+		p.name.Visible = on
+		p.iconLabel.TextTransparency = on and 0 or 0.35
+		if animate then
+			FX.tween(p.tab, 0.28, { Position = position, Size = size })
+			if on then
+				p.name.TextTransparency = 1
+				FX.tween(p.name, 0.3, { TextTransparency = 0 })
+				FX.tween(tabIndicator, 0.28, { Position = position, Size = size })
+			end
+		else
+			p.tab.Position, p.tab.Size = position, size
+			if on then tabIndicator.Position, tabIndicator.Size = position, size end
+		end
+		before += weight
+	end
+end
+
 local function selectPage(page)
 	local previous = activePage
 	activePage = page
-	for index, p in ipairs(pages) do
-		local on = p == page
-		p.frame.Visible = on
-		FX.tween(p.tab, 0.2, { TextColor3 = on and Theme.onAccent or Theme.textMuted })
-		if on then
-			FX.tween(tabIndicator, 0.32, { Position = UDim2.new((index - 1) / TAB_TOTAL, 1, 0, 0) }, Enum.EasingStyle.Back)
-		end
-	end
+	for _, p in ipairs(pages) do p.frame.Visible = p == page end
+	layoutTabs(previous ~= nil)
 	if previous and previous ~= page then
 		local direction = (page.index > previous.index) and 1 or -1
 		page.frame.Position = UDim2.fromOffset(46 * direction, 90)
@@ -609,15 +628,23 @@ end
 function UI.page(icon, name)
 	tabCount += 1
 	local tab = make("TextButton", {
-		-- posisi tetap per tab (tanpa UIListLayout) dan teks mengecil bila tidak muat
-		Position = UDim2.new((tabCount - 1) / TAB_TOTAL, 1, 0, 0), TextScaled = true,
-		Size = UDim2.new(1 / TAB_TOTAL, -2, 1, 0), BackgroundTransparency = 1, Text = icon .. " " .. name, TextSize = 11, ZIndex = 2,
-		Font = Enum.Font.GothamBold, TextColor3 = Theme.textMuted, BorderSizePixel = 0, LayoutOrder = tabCount,
+		BackgroundTransparency = 1, Text = "", ZIndex = 2, BorderSizePixel = 0,
 	}, tabBar)
-	corner(tab, 8)
-	make("UITextSizeConstraint", { MaxTextSize = 11, MinTextSize = 7 }, tab)
-	padding(tab, 2, 0)
-	FX.interactive(tab, 8)
+	corner(tab, 14)
+	FX.interactive(tab, 14)
+	local content = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 2 }, tab)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+	}, content)
+	local iconLabel = make("TextLabel", {
+		Size = UDim2.fromOffset(18, 18), BackgroundTransparency = 1, Text = icon, TextSize = 15,
+		Font = Enum.Font.GothamBold, TextColor3 = Theme.text, LayoutOrder = 1, ZIndex = 2,
+	}, content)
+	local nameLabel = make("TextLabel", {
+		Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1, Text = name,
+		TextSize = 11, Font = Enum.Font.GothamBlack, TextColor3 = Theme.onAccent, Visible = false, LayoutOrder = 2, ZIndex = 2,
+	}, content)
 	local frame = make("ScrollingFrame", {
 		Position = UDim2.fromOffset(0, 90), Size = UDim2.new(1, 0, 1, -110), BackgroundTransparency = 1, BorderSizePixel = 0,
 		ScrollBarThickness = 4, ScrollBarImageColor3 = Theme.yellowDeep, AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -627,12 +654,23 @@ function UI.page(icon, name)
 	local layout = make("UIListLayout", {
 		Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center,
 	}, frame)
-	local page = { frame = frame, layout = layout, tab = tab, icon = icon, order = 0, index = tabCount }
+	local page = {
+		frame = frame, layout = layout, tab = tab, iconLabel = iconLabel, name = nameLabel,
+		icon = icon, order = 0, index = tabCount,
+	}
 	pages[#pages + 1] = page
 	hubConnect(tab.Activated, function() selectPage(page) end)
 	hubConnect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), function() pcall(applyWindow) end)
-	if not activePage then selectPage(page) end
+	if not activePage then selectPage(page) else layoutTabs(false) end
 	return page
+end
+
+-- gembok kecil di sudut tab untuk fitur yang tidak tersedia bagi role ini
+function UI.lockTab(page)
+	make("TextLabel", {
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -1, 0, 0), Size = UDim2.fromOffset(11, 11),
+		BackgroundTransparency = 1, Text = "🔒", TextSize = 8, ZIndex = 3,
+	}, page.tab)
 end
 
 -- kartu putih berjudul; komponen disusun di dalamnya
@@ -909,16 +947,14 @@ do
 	end)
 end
 
-local fishPage = UI.page("🎣", "Mancing")
+local fishPage = UI.page("🎣", "Fishing")
 local mazePage = UI.page("🧭", "Labirin")
 if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
-	mazePage.tab.Text = "🔒 Labirin"
-	mazePage.tab.TextColor3 = Theme.textMuted
+	UI.lockTab(mazePage)
 end
 local huntPage = UI.page("🏹", "Hunting")
 if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
-	huntPage.tab.Text = "🔒 Hunting"
-	huntPage.tab.TextColor3 = Theme.textMuted
+	UI.lockTab(huntPage)
 end
 local divePage = UI.page("🤿", "Diving")
 local miscPage = UI.page("🧰", "Misc")
@@ -927,7 +963,7 @@ local gfxSub, tagSub = miscSubs[1], miscSubs[2]
 local profilePage = UI.page("👤", "Profil")
 
 -- ===================================================================
--- FITUR MANCING
+-- FITUR Fishing
 -- ===================================================================
 local function startFishing(UI, page)
 local Players = game:GetService("Players")
@@ -5986,7 +6022,7 @@ local function startProfile(UI, page)
 	return true
 end
 
-task.spawn(start, "MANCING", fishPage, startFishing)
+task.spawn(start, "Fishing", fishPage, startFishing)
 task.spawn(start, "LABIRIN", mazePage, startMaze)
 task.spawn(start, "HUNTING", huntPage, startHunting)
 task.spawn(start, "DIVING", divePage, startDiving)
