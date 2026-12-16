@@ -5125,11 +5125,12 @@ local State = {
 	collectRarity = {}, favRarity = {}, sellLimit = nil, priority = "Rarity",
 }
 local connections, spots, prompts, blacklist = {}, {}, {}, {}
-local statusBox, sellerPos, checkpoint
+local sellerPos, checkpoint
 local moving = false
 
 local function track(c) table.insert(connections, c) return c end
-local function status(text) if statusBox then statusBox.Text = text end end
+-- tanpa kotak log di tab; print dibungkam oleh hub, sama seperti pesan Auto Pancing
+local function status(text) print("[Diving] " .. text) end
 
 local function parts()
 	local c = player.Character
@@ -5500,8 +5501,19 @@ local function nextSpot()
 	return best, bestKey
 end
 
+local function sellDue()
+	if locked or not State.sell then return false end
+	local bag = getBag()
+	if not bag or #bag < (State.sellLimit or Config.BAG_SIZE) then return false end
+	for _, e in bag do
+		if not e.find.favorite then return true end
+	end
+	return false
+end
+
+-- Pengambilan berhenti begitu target jual tercapai, supaya jual didahulukan
 local function canContinue()
-	return State.alive and State.collect and not needAir()
+	return State.alive and State.collect and not needAir() and not sellDue()
 end
 
 local function stay(pos, seconds)
@@ -5703,8 +5715,6 @@ end
 
 ----------------------------------------------------------------- GUI (komponen & tema hub)
 local mainCard = UI.card(page, "DIVING")
-statusBox = UI.status(mainCard, 44)
-statusBox.Text = "Siap."
 
 local function toggle(card, text, key)
 	UI.toggle(card, text, function() return State[key] end, function() State[key] = not State[key] end)
@@ -5836,14 +5846,10 @@ task.spawn(function()
 				sellNow(true)
 				return
 			end
-			local bag = not locked and State.sell and getBag()
-			if bag then
-				local sellable = 0
-				for _, e in bag do if not e.find.favorite then sellable += 1 end end
-				if #bag >= (State.sellLimit or Config.BAG_SIZE) and sellable > 0 then
-					if not sellNow(false) then task.wait(3) end
-					return
-				end
+			-- Jual didahulukan: selama target tercapai, Auto Collect menunggu sampai terjual
+			if sellDue() then
+				if not sellNow(false) then task.wait(3) end
+				return
 			end
 			if State.collect then collectOne() end
 		end)
