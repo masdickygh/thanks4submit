@@ -775,6 +775,28 @@ function UI.status(card, height)
 	padding(box, 8, 6)
 	return box
 end
+-- kartu "fitur terkunci" bersama: pesan sesuai role + tombol salin username Discord (tanpa @)
+function UI.lockNotice(page, title)
+	local contact = "jestkidding_"
+	local card = UI.card(page, title)
+	UI.place(card, label(nil, {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, TextSize = 12,
+		Text = "Fitur ini tidak tersedia untuk role " .. tostring(Role.tier) .. ". Upgrade role anda ke Discord owner : @" .. contact,
+	}))
+	local idle, copying = "Salin Username Discord", false
+	local copyButton
+	copyButton = UI.button(card, idle, "yellow", function()
+		if copying then return end
+		copying = true
+		local copy = setclipboard or toclipboard
+		local ok = copy ~= nil and pcall(copy, contact)
+		copyButton.Text = ok and "Username tersalin ✓" or ("Gagal menyalin, ketik manual: " .. contact)
+		task.delay(2, function()
+			copyButton.Text = idle
+			copying = false
+		end)
+	end)
+end
 function UI.setBadge(text)
 	badge.Text = text or BRAND.subtitle
 end
@@ -2093,11 +2115,7 @@ safe("tas", refreshBag)
 -- jual manual). Auto Pancing di atas sama sekali tidak digerbangi. =====
 local refreshRarity, refreshThr
 if Role.limited then
-	local lockCard = UI.card(page, "FAVORIT & JUAL TERKUNCI")
-	UI.place(lockCard, UI.label(nil, {
-		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
-		Text = "Auto Favorit dan Auto Jual khusus role Premium/Owner. Role kamu saat ini: " .. Role.tier .. ". Auto Pancing di atas tetap aktif penuh.",
-	}))
+	UI.lockNotice(page, "FAVORIT & JUAL TERKUNCI")
 	S.favOn, S.sellOn = false, false
 	refreshRarity = function() end
 	refreshThr = function() end
@@ -2298,11 +2316,7 @@ local env = (getgenv and getgenv()) or _G
 
 -- ===== gerbang role: untuk selain Premium/Owner, modul Labirin TIDAK PERNAH dibangun =====
 if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
-	local lockCard = UI.card(page, "LABIRIN TERKUNCI")
-	UI.place(lockCard, UI.label(nil, {
-		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
-		Text = "Fitur Labirin khusus role Premium/Owner. Role kamu saat ini: " .. tostring(Role.tier) .. ".",
-	}))
+	UI.lockNotice(page, "LABIRIN TERKUNCI")
 	return true
 end
 
@@ -3672,11 +3686,7 @@ local env = (getgenv and getgenv()) or _G
 
 -- ===== gerbang role: untuk selain Premium/Owner, modul Hunting TIDAK PERNAH dibangun =====
 if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
-	local lockCard = UI.card(page, "HUNTING TERKUNCI")
-	UI.place(lockCard, UI.label(nil, {
-		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
-		Text = "Fitur Hunting khusus role Premium/Owner. Role kamu saat ini: " .. tostring(Role.tier) .. ".",
-	}))
+	UI.lockNotice(page, "HUNTING TERKUNCI")
 	return true
 end
 
@@ -5844,11 +5854,7 @@ dropdown(collectCard, "Prioritas", { "Rarity", "Harga" }, nil, "priority")
 
 -- ===== gerbang role: untuk Basic, kontrol Auto Favorit & Auto Jual TIDAK PERNAH dibangun =====
 if locked then
-	local lockCard = UI.card(page, "FAVORIT & JUAL TERKUNCI")
-	UI.place(lockCard, UI.label(nil, {
-		Size = UDim2.new(1, 0, 0, 54), TextWrapped = true, TextSize = 12,
-		Text = "Auto Favorit dan Auto Jual khusus role Premium/Owner. Role kamu saat ini: " .. Role.tier .. ". ESP, Auto Collect, dan Auto Napas tetap aktif.",
-	}))
+	UI.lockNotice(page, "FAVORIT & JUAL TERKUNCI")
 else
 	local favCard = UI.card(page, "AUTO FAVORIT")
 	toggle(favCard, "Auto favorit", "favorite")
@@ -6196,13 +6202,8 @@ task.spawn(start, "HUNTING", huntPage, startHunting)
 -- Free hanya Auto Pancing: modul Diving dan Low Graphic tidak pernah dijalankan.
 if Role.tier == "Free" then
 	UI.lockTab(divePage)
-	for _, locked in ipairs({ { divePage, "Diving" }, { gfxSub, "Low Graphic" } }) do
-		local card = UI.card(locked[1], "FITUR TERKUNCI")
-		UI.place(card, UI.label(nil, {
-			Size = UDim2.new(1, 0, 0, 40), TextWrapped = true, TextSize = 12,
-			Text = "Fitur " .. locked[2] .. " tidak tersedia untuk role Free. Role Free hanya Auto Pancing.",
-		}))
-	end
+	UI.lockNotice(divePage, "DIVING TERKUNCI")
+	UI.lockNotice(gfxSub, "LOW GRAPHIC TERKUNCI")
 else
 	task.spawn(start, "DIVING", divePage, startDiving)
 	task.spawn(start, "GRAFIK", gfxSub, startGraphics)
