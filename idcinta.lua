@@ -2,7 +2,7 @@
   JestHUB - IndoCamp (Delta, mobile)
   Gabungan Fish Autopilot v4 + Maze Navigator + tab Profil, dengan role
   (Free/Premium/Owner) yang diperiksa dari whitelist jarak jauh sebelum GUI dibangun.
-  Logika fitur lama (Fishing, labirin, jual, dsb.) TIDAK diubah; yang ditambah
+  Logika fitur lama (mancing, labirin, jual, dsb.) TIDAK diubah; yang ditambah
   hanya branding, tab Profil, dan gerbang role di sekitar modul Labirin.
   Tab Hunting (ESP, aim assist, prioritas bidik, crosshair) ditambahkan: khusus Premium/Owner.
   Tab Diving (ESP, auto collect, auto napas; auto favorit/jual terkunci untuk Basic).
@@ -185,7 +185,7 @@ env.JestHubRole = Role
 -- bereaksi, percobaan kedua di bawah memaksa re-teleport ke tempat yang
 -- sama (reload paksa). Yang PASTI terjadi walau keduanya gagal: script
 -- berhenti total persis di baris ini — tidak ada satu pun bagian GUI
--- atau fitur (Fishing/labirin/profil) yang dibangun untuk username ini.
+-- atau fitur (mancing/labirin/profil) yang dibangun untuk username ini.
 -- ===================================================================
 if Role.blocked then
 	warn("[JestHub] username " .. lp.Name .. " tidak terdaftar di whitelist manapun -> menghentikan script")
@@ -948,22 +948,22 @@ do
 end
 
 local fishPage = UI.page("🎣", "Fishing")
-local mazePage = UI.page("🧭", "Labirin")
-if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
-	UI.lockTab(mazePage)
-end
 local huntPage = UI.page("🏹", "Hunting")
 if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
 	UI.lockTab(huntPage)
 end
 local divePage = UI.page("🤿", "Diving")
+local mazePage = UI.page("🧭", "Maze")
+if Role.tier ~= "Premium" and Role.tier ~= "Owner" then
+	UI.lockTab(mazePage)
+end
 local miscPage = UI.page("🧰", "Misc")
 local miscSubs = UI.subMenu(miscPage, { "Graphic", "Name Tag" })
 local gfxSub, tagSub = miscSubs[1], miscSubs[2]
 local profilePage = UI.page("👤", "Profil")
 
 -- ===================================================================
--- FITUR Fishing
+-- FITUR MANCING
 -- ===================================================================
 local function startFishing(UI, page)
 local Players = game:GetService("Players")
@@ -6022,7 +6022,7 @@ local function startProfile(UI, page)
 	return true
 end
 
-task.spawn(start, "Fishing", fishPage, startFishing)
+task.spawn(start, "MANCING", fishPage, startFishing)
 task.spawn(start, "LABIRIN", mazePage, startMaze)
 task.spawn(start, "HUNTING", huntPage, startHunting)
 task.spawn(start, "DIVING", divePage, startDiving)
