@@ -8,7 +8,7 @@
   Tab Diving (ESP, auto collect, auto napas; auto favorit/jual terkunci untuk Basic/Free).
   Tab Misc ditambahkan (sebelum Profil): sub-menu Graphic (Low Graphic) dan Name Tag (dipindah dari Profil).
   STATUS: perubahan role Free dan Hide Tag BELUM dikompilasi maupun diuji.
-  Role disimpan di Firebase (jesthubRoles); Owner mengelolanya lewat tab Add Role.
+  Role disimpan di Firebase (jesthubRoles); Owner mengelolanya lewat tab Owner Only > Add Role.
   Username di daftar Blacklist di-kick. Role Free (tidak terdaftar di daftar mana pun) hanya mendapat Auto Pancing, ditambah pengaturan Tag (Hide Tag / Hide Other's Tag).
 ]]
 
@@ -58,7 +58,7 @@ local LOGO_URL = unveil({104,116,116,112,115,58,47,47,114,97,119,46,103,105,116,
 -- "https://NAMA-PROJECT-default-rtdb.REGION.firebasedatabase.app". Kosong = fitur tag mati.
 local PRESENCE_URL = "https://nametagidcscript-default-rtdb.asia-southeast1.firebasedatabase.app"
 -- Web API Key proyek Firebase yang sama (Project settings > General). Dipakai untuk login
--- admin di tab Add Role. Kosong = tab Add Role belum aktif; pembacaan role tetap jalan.
+-- admin di sub-tab Add Role. Kosong = sub-tab Add Role belum aktif; pembacaan role tetap jalan.
 local FIREBASE_API_KEY = "AIzaSyA09HOe24UxuerYhXBn-yUIEdjIQUnX2EE"
 local BRAND = { title = "JestHUB", subtitle = "IndoCamp Hub" }
 
@@ -973,7 +973,13 @@ local miscPage = UI.page("🧰", "Misc")
 local miscSubs = UI.subMenu(miscPage, { "Graphic", "Name Tag" })
 local gfxSub, tagSub = miscSubs[1], miscSubs[2]
 local profilePage = UI.page("👤", "Profil")
-local rolePage = Role.tier == "Owner" and UI.page("➕", "Add Role") or nil
+-- tab khusus Owner. Fitur Owner baru: tambahkan namanya di daftar subMenu, lalu pakai ownerSubs[n].
+local rolePage
+if Role.tier == "Owner" then
+	local ownerPage = UI.page("👑", "Owner Only")
+	local ownerSubs = UI.subMenu(ownerPage, { "Add Role" })
+	rolePage = ownerSubs[1]
+end
 
 -- ===================================================================
 -- FITUR MANCING
