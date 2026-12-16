@@ -1,3 +1,5 @@
+-- JESTHUB:MAIN -- baris ini WAJIB jadi baris pertama persis seperti ini: dipakai loader.lua
+-- untuk menolak mengeksekusi halaman error/mirror yang salah. Jangan dipindah atau diubah.
 --[[
   JestHUB - IndoCamp (Delta, mobile)
   Gabungan Fish Autopilot v4 + Maze Navigator + tab Profil, dengan role
@@ -12,6 +14,9 @@
   Username di daftar Blacklist di-kick. Role Free (tidak terdaftar di daftar mana pun) hanya mendapat Auto Pancing, ditambah pengaturan Tag (Hide Tag / Hide Other's Tag).
 ]]
 
+-- Seluruh hub dibungkus satu fungsi supaya bisa dibangun ulang saat role berubah, tanpa execute ulang.
+-- knownList = daftar role yang baru dibaca (nil saat execute pertama).
+local function runHub(knownList)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local lp = Players.LocalPlayer
@@ -60,7 +65,7 @@ local PRESENCE_URL = "https://nametagidcscript-default-rtdb.asia-southeast1.fire
 -- Web API Key proyek Firebase yang sama (Project settings > General). Dipakai untuk login
 -- admin di sub-tab Add Role. Kosong = sub-tab Add Role belum aktif; pembacaan role tetap jalan.
 local FIREBASE_API_KEY = "AIzaSyA09HOe24UxuerYhXBn-yUIEdjIQUnX2EE"
-local BRAND = { title = "JestHUB", subtitle = "IndoCamp Hub" }
+local BRAND = { title = "JestHUB", subtitle = "IndoCamp Hub v12.17a" } -- naikkan versi tiap kali script diubah
 
 -- ===================================================================
 -- ROLE / LISENSI: role dibaca dari Firebase (jesthubRoles) SEBELUM GUI dibangun,
@@ -83,7 +88,9 @@ do
 	end
 	local ROLES_URL = (string.gsub(PRESENCE_URL, "/+$", "")) .. "/jesthubRoles.json"
 	local SOURCES = { function() return viaHttpGet(ROLES_URL) end }
-	if requestFn then table.insert(SOURCES, 1, function() return viaRequest(ROLES_URL) end) end
+	if requestFn then
+		table.insert(SOURCES, 1, function() return viaRequest(ROLES_URL, { ["Cache-Control"] = "no-cache" }) end)
+	end
 
 	local VALID = { Owner = true, Premium = true, Basic = true, Blacklist = true }
 	-- Bentuk data: { "username_huruf_kecil": "Owner" | "Premium" | "Basic" | "Blacklist" }
@@ -136,7 +143,7 @@ do
 	-- Tanpa whitelist tidak ada role: dicoba terus sampai terbaca. Execute ulang membatalkan penantian lama.
 	local token = {}
 	env.JestHubBoot = token
-	local list, err
+	local list, err = knownList, nil
 	task.spawn(function()
 		task.wait(5)
 		if not list and env.JestHubBoot == token then notify("Masih memeriksa whitelist...") end
@@ -157,9 +164,10 @@ do
 	function Role.tierOf(name)
 		return tierIn(Role.list, name) or "Free"
 	end
+	local ROLE_CHECK_SECS = 5 -- jeda periksa role; perubahan diterapkan dalam kira-kira jeda ini
 	local refreshedAt = -1e9
 	function Role.refresh()
-		if os.clock() - refreshedAt < 15 then return end
+		if os.clock() - refreshedAt < ROLE_CHECK_SECS then return end
 		refreshedAt = os.clock()
 		local fresh = fetchList()
 		if fresh then Role.list = fresh end
@@ -175,20 +183,19 @@ do
 		task.wait(0.2)
 		pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, lp) end)
 	end
+	Role.notify = notify
 	if Role.tier ~= "Blacklist" then
 		task.spawn(function() -- periksa ulang role sendiri selama bermain
-			local shown = Role.tier
 			while env.JestHubBoot == token do
-				task.wait(15)
+				task.wait(ROLE_CHECK_SECS)
 				if env.JestHubBoot ~= token then break end
 				Role.refresh()
 				local now = Role.tierOf(lp.Name)
 				if now == "Blacklist" then
 					Role.kick()
 					break
-				elseif now ~= shown then
-					shown = now
-					notify("Role kamu berubah menjadi " .. now .. ". Execute ulang script.")
+				elseif now ~= Role.tier and Role.onChange then
+					Role.onChange(now) -- dipasang di akhir script, setelah GUI jadi
 				end
 			end
 		end)
@@ -4823,7 +4830,7 @@ local function every(secs, work)
 end
 every(SEND_SECS, function() pcall(report) end)
 every(READ_SECS, function(number) pcall(sync, number) end)
-lp.CharacterAdded:Connect(function(ch)
+local characterConn = lp.CharacterAdded:Connect(function(ch)
 	if alive and ch:WaitForChild("HumanoidRootPart", 10) then pcall(report) end
 end)
 task.spawn(function()
@@ -4848,6 +4855,7 @@ end)
 env.JestTagCleanup = function()
 	if not alive then return end
 	alive = false
+	characterConn:Disconnect()
 	task.spawn(function()
 		task.wait(1) -- beri waktu laporan yang sedang terkirim, agar tidak menghidupkan data lagi
 		call("DELETE", mine)
@@ -6095,7 +6103,9 @@ return true
 end
 
 local function start(name, page, fn, ...)
+	UI.loading = (UI.loading or 0) + 1
 	local ok, result = pcall(fn, UI, page, ...)
+	UI.loading -= 1
 	if not UI.alive then -- hub ditutup saat fitur masih memuat
 		if env.FishAutoCleanup then pcall(env.FishAutoCleanup) end
 		if env.MazeNavCleanup then pcall(env.MazeNavCleanup) end
@@ -6212,6 +6222,21 @@ task.spawn(start, "PROFIL", profilePage, startProfile)
 task.spawn(start, "TAG", tagSub, startTag)
 if rolePage then task.spawn(start, "ADD ROLE", rolePage, startRoleAdmin) end
 
+-- role berubah: tutup hub lama (satu jalur cleanup) lalu bangun ulang dengan role baru
+function Role.onChange(tier)
+	if not UI.alive then return end -- hub sudah ditutup pengguna: jangan dibuka lagi
+	-- tunggu modul selesai memuat, supaya modul lama tidak menutup milik hub baru
+	local deadline = os.clock() + 60
+	while (UI.loading or 0) > 0 do
+		if os.clock() > deadline then return end -- dicoba lagi pada pemeriksaan berikutnya
+		task.wait(0.2)
+	end
+	if not UI.alive then return end
+	Role.notify("Role kamu berubah menjadi " .. tier .. ". Fitur diperbarui.")
+	env.JestHubCleanup()
+	task.spawn(runHub, Role.list)
+end
+
 task.spawn(function()
 	while UI.alive do
 		pcall(applyWindow)
@@ -6219,3 +6244,6 @@ task.spawn(function()
 	end
 end)
 applyWindow()
+end
+
+runHub()
