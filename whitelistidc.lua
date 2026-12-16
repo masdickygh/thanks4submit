@@ -30,7 +30,7 @@ return {
 		"herpikun",
 	},
 	Basic = {
-		"",
+		"masdikiid",
 		"",
 		"",
 	},
